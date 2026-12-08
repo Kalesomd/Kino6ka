@@ -48,8 +48,8 @@
     return result;
   }
 
-  function pick(direction) {
-    var items = focusables();
+  function pick(direction, candidates) {
+    var items = candidates || focusables();
     if (!items.length) return null;
 
     var active = document.activeElement;
@@ -135,7 +135,49 @@
   function nav(direction) {
     markDpad();
     window.__tvUserNavigated = true;
-    var target = pick(direction);
+
+    var active = document.activeElement;
+    var player = playerElement();
+    if (player && active === player) {
+      if (direction === 'left' || direction === 'right') {
+        wakePlayerControls();
+        var step = CONFIG.seekStep || 10;
+        media('seek', direction === 'right' ? step : -step);
+        return true;
+      }
+      if (direction === 'down') {
+        try { player.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
+        wakePlayerControls();
+        window.setTimeout(function () {
+          enhancePlayerControls();
+          var first = player.querySelector('[data-tv-control]');
+          if (first) {
+            focusElement(first);
+            try { first.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* ignore */ }
+          }
+        }, 260);
+        return true;
+      }
+    }
+
+    var target;
+    var activeIsControl = active && active.getAttribute && active.getAttribute('data-tv-control');
+    if (activeIsControl) {
+      // С панели управления вверх — обратно на плеер (там ←/→ перематывают).
+      if (direction === 'up') {
+        var playerRect = player.getBoundingClientRect();
+        var controlRect = active.getBoundingClientRect();
+        var hasText = (active.innerText || '').trim().length > 0;
+        if (!hasText && controlRect.top > playerRect.top + playerRect.height * 0.55) {
+          focusElement(player);
+          return true;
+        }
+      }
+      target = pick(direction, controlItems());
+      if (!target) return false;
+    } else {
+      target = pick(direction);
+    }
     if (!target) {
       scrollFallback(direction);
       return false;
@@ -251,6 +293,164 @@
     return !!player && player === el;
   }
 
+  /* ---------- Панель управления плеером ---------- */
+
+  function wakePlayerControls() {
+    var player = playerElement();
+    if (!player) return;
+    var rect = player.getBoundingClientRect();
+    var x = rect.left + rect.width / 2;
+    var y = rect.top + rect.height / 2;
+    var point = document.elementFromPoint(x, y) || player;
+    var targets = [document, window, player, point];
+    for (var i = 0; i < targets.length; i++) {
+      var target = targets[i];
+      if (!target || !target.dispatchEvent) continue;
+      for (var j = 0; j < 2; j++) {
+        try {
+          target.dispatchEvent(new MouseEvent(j === 0 ? 'mouseover' : 'mousemove', {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            clientX: x,
+            clientY: y,
+            screenX: x,
+            screenY: y
+          }));
+        } catch (e) {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  // PlayerJS не даёт классов кнопкам, поэтому находим кликабельные элементы
+  // по курсору и размеру и делаем их доступными для D-pad.
+  function enhancePlayerControls() {
+    var player = playerElement();
+    if (!player) return;
+
+    var playerRect = player.getBoundingClientRect();
+    var nodes = player.getElementsByTagName('*');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-control')) continue;
+      if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME' || el.tagName === 'STYLE') continue;
+
+      var rect = el.getBoundingClientRect();
+      if (rect.width < 16 || rect.height < 16) continue;
+
+      var cursor = '';
+      try { cursor = window.getComputedStyle(el).cursor; } catch (e) { continue; }
+      if (cursor !== 'pointer') continue;
+
+      var text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (/premium|премиум/i.test(text)) continue;
+      // Шкалу перемотки не фокусируем: перемотка — стрелками на плеере.
+      if (rect.width > 200 && rect.height < 24) continue;
+      // Внутри уже размеченного пункта меню отдельные подписи не нужны.
+      if (el.closest && el.closest('[data-tv-control]')) continue;
+
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('data-tv-control', '1');
+    }
+
+    markFullscreenControl(player, playerRect);
+  }
+
+  function markFullscreenControl(player, playerRect) {
+    var best = null;
+    var nodes = player.getElementsByTagName('*');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-control') !== '1') continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.top < playerRect.top + playerRect.height * 0.6) continue;
+      if (rect.width > 60 || rect.height > 60) continue;
+      if (rect.left < playerRect.right - 80) continue;
+      if ((el.innerText || '').trim()) continue;
+      if (!best || rect.left > best.left) best = { el: el, left: rect.left };
+    }
+    if (best) best.el.setAttribute('data-tv-fullscreen', '1');
+  }
+
+  function keepControlsAwake() {
+    var player = playerElement();
+    var active = document.activeElement;
+    if (!player || !active || active === player) return;
+    if (!player.contains(active)) return;
+    if (!active.getAttribute || !active.getAttribute('data-tv-control')) return;
+    wakePlayerControls();
+    enhancePlayerControls();
+  }
+
+  function controlItems() {
+    var player = playerElement();
+    if (!player) return [];
+    var nodes = player.querySelectorAll('[data-tv-control]');
+    var items = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (!isVisible(nodes[i])) continue;
+      items.push(nodes[i]);
+    }
+    return items;
+  }
+
+  function refocusAfterMenu(previous, attempt) {
+    var tries = typeof attempt === 'number' ? attempt : 3;
+    var active = document.activeElement;
+    if (active && active !== document.body && active.getAttribute &&
+        active.getAttribute('data-tv-control')) {
+      return;
+    }
+
+    enhancePlayerControls();
+    var items = controlItems();
+    var textItems = [];
+    for (var i = 0; i < items.length; i++) {
+      if ((items[i].innerText || '').trim()) textItems.push(items[i]);
+    }
+
+    var currentQuality = '';
+    try {
+      if (window.CDNPlayer && typeof CDNPlayer.api === 'function') {
+        currentQuality = (CDNPlayer.api('quality') || '').replace(/<[^>]*>/g, '').trim();
+      }
+    } catch (e) { /* ignore */ }
+
+    var target = null;
+    if (currentQuality) {
+      for (var j = 0; j < textItems.length; j++) {
+        if ((textItems[j].innerText || '').trim() === currentQuality) {
+          target = textItems[j];
+          break;
+        }
+      }
+    }
+
+    var pool = textItems.length ? textItems : items;
+    if (!target) {
+      var best = null;
+      for (var k = 0; k < pool.length; k++) {
+        var rect = pool[k].getBoundingClientRect();
+        var distance = Math.abs(rect.left - previous.left) + Math.abs(rect.top - previous.top);
+        if (!best || distance < best.distance) best = { el: pool[k], distance: distance };
+      }
+      if (best) target = best.el;
+    }
+
+    if (target) {
+      focusElement(target);
+      return;
+    }
+    if (tries > 0) {
+      window.setTimeout(function () { refocusAfterMenu(previous, tries - 1); }, 400);
+    } else {
+      var player = playerElement();
+      if (player) focusElement(player);
+    }
+  }
+
   /* ---------- Состояние для Kotlin ---------- */
 
   var lastPlaybackState = null;
@@ -292,6 +492,21 @@
     player.setAttribute('data-tv-player', '1');
   }
 
+  function clickPlayerControl(el) {
+    var rect = el.getBoundingClientRect();
+    var options = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2
+    };
+    var events = ['mousedown', 'mouseup', 'click'];
+    for (var i = 0; i < events.length; i++) {
+      try { el.dispatchEvent(new MouseEvent(events[i], options)); } catch (e) { /* ignore */ }
+    }
+  }
+
   function activate() {
     markDpad();
     var el = document.activeElement;
@@ -299,6 +514,21 @@
 
     if (isPlayerFocused(el)) {
       playPlayer();
+      return 'clicked';
+    }
+
+    if (el.getAttribute && el.getAttribute('data-tv-fullscreen')) {
+      // Полный экран требует пользовательского жеста — Kotlin отправит
+      // нативную клавишу F, которую понимает PlayerJS.
+      return 'fullscreen';
+    }
+
+    if (el.getAttribute && el.getAttribute('data-tv-control')) {
+      var previous = el.getBoundingClientRect();
+      clickPlayerControl(el);
+      // После клика по строке меню фокус может потеряться — возвращаем его
+      // на текущее качество/ближайший пункт подменю.
+      window.setTimeout(function () { refocusAfterMenu(previous); }, 300);
       return 'clicked';
     }
 
@@ -609,4 +839,5 @@
 
   window.setInterval(postPlaybackState, 2000);
   window.setTimeout(postPlaybackState, 1200);
+  window.setInterval(keepControlsAwake, 1200);
 })();

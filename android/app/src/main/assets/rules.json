@@ -53,7 +53,8 @@
     ".b-content__inline_items{width:calc(100vw - 40px)!important}",
     ".b-content__inline_inner{width:auto!important}",
     ".b-content__columns{padding-left:0!important;padding-right:0!important}",
-    ".b-content__main{width:min(680px,100%)!important;margin-left:auto!important;margin-right:auto!important;float:none!important}"
+    ".b-content__main{width:min(680px,100%)!important;margin-left:auto!important;margin-right:auto!important;float:none!important}",
+    ".b-player > div:not([class]){display:none!important}"
   ],
   "adBlock": {
     "blockHosts": [
@@ -92,6 +93,10 @@
       ".b-post__partcontent",
       ".b-sidetitle",
       ".b-sidelist__holder",
+      ".b-prem-button",
+      ".b-post__support_holder",
+      ".b-post__prem_holder",
+      "#prem-link-foot",
       "[class*='advert']",
       "[id*='advert']"
     ],

@@ -102,9 +102,18 @@ class TvKeyMapper(
 
     private fun activate(): Boolean {
         webView.evaluateJavascript("(window.__tvActivate && window.__tvActivate()) || 'none'") { result ->
-            if (result?.contains("editable") == true) onShowKeyboard()
+            val value = result.orEmpty()
+            when {
+                value.contains("editable") -> onShowKeyboard()
+                value.contains("fullscreen") -> sendKey(KeyEvent.KEYCODE_F)
+            }
         }
         return true
+    }
+
+    private fun sendKey(keyCode: Int) {
+        webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
     private fun evaluate(script: String) {
