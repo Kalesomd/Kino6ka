@@ -1,0 +1,11 @@
+.vscode/
+.DS_Store
+
+# ключи подписи и секреты: никогда в репозиторий
+*.jks
+*.keystore
+keystore.properties
+
+# сборки публикуем через GitHub Releases, а не коммитим
+*.apk
+*.aab
