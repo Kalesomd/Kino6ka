@@ -194,24 +194,28 @@
 
   function findVideo() {
     var videos = document.getElementsByTagName('video');
-    var biggest = null;
-    var biggestArea = 0;
+    var playing = null;
+    var playingArea = 0;
     var withSource = null;
+    var sourceArea = 0;
 
     for (var i = 0; i < videos.length; i++) {
       var video = videos[i];
-      if (!video.paused && video.readyState > 0) return video;
-
-      if (!withSource && (video.currentSrc || video.readyState > 0)) withSource = video;
-
       var rect = video.getBoundingClientRect();
       var area = rect.width * rect.height;
-      if (area > biggestArea) {
-        biggestArea = area;
-        biggest = video;
+
+      if (!video.paused && video.readyState > 0 && area > playingArea) {
+        playing = video;
+        playingArea = area;
+      }
+      if ((video.currentSrc || video.readyState > 0) && area >= sourceArea) {
+        withSource = video;
+        sourceArea = area;
       }
     }
-    return withSource || biggest || (videos.length ? videos[0] : null);
+    if (playing) return playing;
+    if (withSource) return withSource;
+    return videos.length ? videos[0] : null;
   }
 
   function playerApi(command, value) {
@@ -802,6 +806,106 @@
   document.addEventListener('play', postPlaybackState, true);
   document.addEventListener('pause', postPlaybackState, true);
   document.addEventListener('ended', postPlaybackState, true);
+
+  document.addEventListener('fullscreenchange', function () {
+    if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
+    try {
+      window.tvHost.postMessage(JSON.stringify({
+        type: 'fullscreenState',
+        fullscreen: !!document.fullscreenElement
+      }));
+    } catch (e) {
+      /* ignore */
+    }
+  });
+
+  /* ---------- Тач-жесты на видео ---------- */
+
+  var videoTapStart = null;
+  var videoTapTimer = 0;
+  var videoLastTapAt = 0;
+
+  function isVideoTouchArea(x, y) {
+    var player = playerElement();
+    if (!player) return false;
+    var rect = player.getBoundingClientRect();
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
+    // Нижняя полоса — панель управления, её не перехватываем.
+    return y <= rect.top + rect.height * 0.78;
+  }
+
+  function onVideoTouchStart(event) {
+    videoTapStart = null;
+    var player = playerElement();
+    if (!player || !event.touches || event.touches.length !== 1) return;
+    var target = event.target;
+    if (target && target.closest && target.closest('[data-tv-control]')) return;
+
+    var touch = event.touches[0];
+    if (!isVideoTouchArea(touch.clientX, touch.clientY)) return;
+    videoTapStart = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+  }
+
+  function onVideoTouchEnd(event) {
+    if (!videoTapStart || !event.changedTouches || event.changedTouches.length !== 1) {
+      videoTapStart = null;
+      return;
+    }
+    var touch = event.changedTouches[0];
+    var moved = Math.abs(touch.clientX - videoTapStart.x) + Math.abs(touch.clientY - videoTapStart.y);
+    var duration = Date.now() - videoTapStart.time;
+    videoTapStart = null;
+    if (moved > 18 || duration > 400) return;
+
+    if (event.cancelable) event.preventDefault();
+    event.stopPropagation();
+    handleVideoTap();
+  }
+
+  function handleVideoTap() {
+    var now = Date.now();
+    if (now - videoLastTapAt < 320) {
+      videoLastTapAt = 0;
+      if (videoTapTimer) {
+        window.clearTimeout(videoTapTimer);
+        videoTapTimer = 0;
+      }
+      requestFullscreenToggle();
+      return;
+    }
+    videoLastTapAt = now;
+    if (videoTapTimer) window.clearTimeout(videoTapTimer);
+    videoTapTimer = window.setTimeout(function () {
+      videoTapTimer = 0;
+      videoLastTapAt = 0;
+      media('toggle');
+      wakePlayerControls();
+    }, 280);
+  }
+
+  function requestFullscreenToggle() {
+    if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
+      try {
+        window.tvHost.postMessage(JSON.stringify({ type: 'fullscreen' }));
+        return;
+      } catch (e) {
+        /* fallback ниже */
+      }
+    }
+    var player = playerElement();
+    try {
+      if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else if (player && player.requestFullscreen) {
+        player.requestFullscreen();
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  document.addEventListener('touchstart', onVideoTouchStart, true);
+  document.addEventListener('touchend', onVideoTouchEnd, true);
 
   document.addEventListener('click', function (event) {
     var target = event.target;

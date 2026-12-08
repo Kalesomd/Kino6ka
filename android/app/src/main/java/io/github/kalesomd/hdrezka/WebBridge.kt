@@ -14,6 +14,8 @@ class WebBridge(
     private val webView: WebView,
     origins: Set<String>,
     private val onPlaybackChanged: (Boolean) -> Unit,
+    private val onFullscreenToggle: () -> Unit,
+    private val onFullscreenState: (Boolean) -> Unit,
 ) {
     private val allowedOrigins = origins
 
@@ -34,9 +36,17 @@ class WebBridge(
 
     private fun handleMessage(data: String) {
         val json = runCatching { JSONObject(data) }.getOrNull() ?: return
-        if (json.optString("type") != "playback") return
-        val playing = json.optBoolean("playing", false)
-        webView.post { onPlaybackChanged(playing) }
+        when (json.optString("type")) {
+            "playback" -> {
+                val playing = json.optBoolean("playing", false)
+                webView.post { onPlaybackChanged(playing) }
+            }
+            "fullscreen" -> webView.post { onFullscreenToggle() }
+            "fullscreenState" -> {
+                val fullscreen = json.optBoolean("fullscreen", false)
+                webView.post { onFullscreenState(fullscreen) }
+            }
+        }
     }
 
     private companion object {

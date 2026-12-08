@@ -49,6 +49,13 @@ class MainActivity : AppCompatActivity() {
     private var drawerOpen = false
     private var videoPlaying = false
     private var menuRevealedByTouch = false
+    private var lastFullscreenTapAt = 0L
+    private var fullscreenTapX = 0f
+    private var fullscreenTapY = 0f
+    private var fullscreenTapMoved = false
+    private var pageFullscreen = false
+    private var swallowFullscreenTap = false
+    private var fullscreenGestureActive = false
     private val drawerItems = mutableListOf<View>()
     private var drawerIndex = 0
 
@@ -56,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private val hideMenuRunnable = Runnable {
         menuRevealedByTouch = false
         updateMenuButton()
+    }
+    private val fullscreenSingleTapRunnable = Runnable {
+        keyMapper.togglePlayback()
     }
     private val showMenuOnPauseRunnable = Runnable {
         videoPlaying = false
@@ -98,7 +108,13 @@ class MainActivity : AppCompatActivity() {
         configurator = WebViewConfigurator(webView, fullscreenContainer, rules, adBlocker)
         uiFilter = UiFilter(this, rules)
         documentStartFilter = uiFilter.register(webView)
-        webBridge = WebBridge(webView, contentOrigins()) { playing -> onPlaybackChanged(playing) }
+        webBridge = WebBridge(
+            webView = webView,
+            origins = contentOrigins(),
+            onPlaybackChanged = { playing -> onPlaybackChanged(playing) },
+            onFullscreenToggle = { toggleFullscreenFromPage() },
+            onFullscreenState = { fullscreen -> pageFullscreen = fullscreen },
+        )
         webBridge.install()
 
         configurator.onPageStarted = {
@@ -223,8 +239,96 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (swallowFullscreenTap) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                swallowFullscreenTap = false
+            }
+            return true
+        }
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) onScreenTouched()
+
+        if (isFullscreenActive()) {
+            val bottomZone = ev.y > resources.displayMetrics.heightPixels * FULLSCREEN_CONTROLS_ZONE
+            val onMenuButton = menuButton.isVisible && isInsideView(menuButton, ev.x, ev.y)
+            val startGesture = ev.actionMasked == MotionEvent.ACTION_DOWN && !bottomZone && !onMenuButton
+
+            if (fullscreenGestureActive || startGesture) {
+                if (startGesture) fullscreenGestureActive = true
+                handleFullscreenGesture(ev)
+                val consume = fullscreenGestureActive || swallowFullscreenTap
+                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    fullscreenGestureActive = false
+                }
+                if (consume) return true
+            }
+        }
+
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isFullscreenActive(): Boolean = configurator.isFullscreen || pageFullscreen
+
+    private fun exitFullscreenInternal() {
+        if (configurator.isFullscreen) {
+            configurator.exitFullscreen()
+        } else {
+            webView.evaluateJavascript(
+                "if(document.exitFullscreen)document.exitFullscreen();",
+                null,
+            )
+        }
+    }
+
+    /**
+     * В нативном fullscreen касания не доходят до JS, поэтому жесты
+     * (тап — пауза/плей, двойной тап — выход) считаем здесь.
+     */
+    private fun handleFullscreenGesture(ev: MotionEvent) {
+        if (drawerOpen) return
+        if (menuButton.isVisible && isInsideView(menuButton, ev.x, ev.y)) {
+            lastFullscreenTapAt = 0
+            return
+        }
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (ev.y > resources.displayMetrics.heightPixels * FULLSCREEN_CONTROLS_ZONE) {
+                    lastFullscreenTapAt = 0
+                    return
+                }
+                fullscreenTapX = ev.x
+                fullscreenTapY = ev.y
+                fullscreenTapMoved = false
+
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastFullscreenTapAt in 1..DOUBLE_TAP_MS) {
+                    lastFullscreenTapAt = 0
+                    menuHandler.removeCallbacks(fullscreenSingleTapRunnable)
+                    swallowFullscreenTap = true
+                    exitFullscreenInternal()
+                } else {
+                    lastFullscreenTapAt = now
+                    menuHandler.removeCallbacks(fullscreenSingleTapRunnable)
+                    menuHandler.postDelayed(fullscreenSingleTapRunnable, SINGLE_TAP_DELAY_MS)
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (Math.abs(ev.x - fullscreenTapX) + Math.abs(ev.y - fullscreenTapY) > TAP_SLOP_PX) {
+                    fullscreenTapMoved = true
+                    menuHandler.removeCallbacks(fullscreenSingleTapRunnable)
+                }
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (fullscreenTapMoved) lastFullscreenTapAt = 0
+            }
+        }
+    }
+
+    private fun isInsideView(view: View, x: Float, y: Float): Boolean {
+        val rect = android.graphics.Rect()
+        return view.getGlobalVisibleRect(rect) && rect.contains(x.toInt(), y.toInt())
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -377,9 +481,29 @@ class MainActivity : AppCompatActivity() {
     private fun resetMenuForPage() {
         menuHandler.removeCallbacks(hideMenuRunnable)
         menuHandler.removeCallbacks(showMenuOnPauseRunnable)
+        menuHandler.removeCallbacks(fullscreenSingleTapRunnable)
+        lastFullscreenTapAt = 0
+        pageFullscreen = false
         videoPlaying = false
         menuRevealedByTouch = false
         updateMenuButton()
+    }
+
+    /**
+     * Двойной тап по видео. Если плеер уже в нативном fullscreen — выходим,
+     * иначе отправляем странице нативную клавишу F (её понимает PlayerJS).
+     */
+    private fun toggleFullscreenFromPage() {
+        if (configurator.isFullscreen) {
+            configurator.exitFullscreen()
+            return
+        }
+        if (pageFullscreen) {
+            exitFullscreenInternal()
+            return
+        }
+        webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F))
+        webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F))
     }
 
     private fun updateMenuButton() {
@@ -401,7 +525,7 @@ class MainActivity : AppCompatActivity() {
         // возвращает false при непустой истории, поэтому смотрим индекс.
         val historyIndex = webView.copyBackForwardList().currentIndex
         when {
-            configurator.isFullscreen -> configurator.exitFullscreen()
+            isFullscreenActive() -> exitFullscreenInternal()
             // Нативный goBack() на некоторых WebView не срабатывает,
             // а history.back() в странице — срабатывает.
             historyIndex > 0 -> webView.evaluateJavascript("history.back()", null)
@@ -487,5 +611,9 @@ class MainActivity : AppCompatActivity() {
         const val DRAWER_ANIM_MS = 180L
         const val MENU_AUTO_HIDE_MS = 4_000L
         const val PLAYBACK_STOP_DELAY_MS = 1_200L
+        const val DOUBLE_TAP_MS = 320L
+        const val SINGLE_TAP_DELAY_MS = 280L
+        const val TAP_SLOP_PX = 40f
+        const val FULLSCREEN_CONTROLS_ZONE = 0.78f
     }
 }
