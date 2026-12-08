@@ -74,6 +74,7 @@
     ],
     "hideSelectors": [
       "#topnav-menu",
+      ".b-tophead__subscribe-dropdown",
       ".b-dwnapp",
       ".b-collections__newest",
       "#footer",
