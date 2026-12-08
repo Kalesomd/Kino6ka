@@ -104,6 +104,28 @@
     }
   }
 
+  // Карусель новинок сдвигается не скроллом страницы, а кнопками prev/next.
+  // Если фокус уходит на карточку за краем, прокручиваем карусель и
+  // возвращаем фокус уже на видимую карточку.
+  function revealInCarousel(el) {
+    var slider = el && el.closest ? el.closest('.b-newest_slider') : null;
+    if (!slider) return false;
+
+    var wrapper = slider.closest('.b-newest_slider_wrapper') || slider;
+    var area = wrapper.getBoundingClientRect();
+    var rect = el.getBoundingClientRect();
+    if (rect.left >= area.left && rect.right <= area.right) return false;
+
+    var arrow = slider.querySelector(rect.left > area.left ? '.cntrl.next' : '.cntrl.prev');
+    if (!arrow) return false;
+
+    try { arrow.click(); } catch (e) { return false; }
+    window.setTimeout(function () {
+      focusElement(el);
+    }, 350);
+    return true;
+  }
+
   function nav(direction) {
     window.__tvUserNavigated = true;
     var target = pick(direction);
@@ -112,7 +134,10 @@
       return false;
     }
     focusElement(target);
-    target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+    var carouselMoved = revealInCarousel(target);
+    if (!carouselMoved) {
+      target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+    }
     return true;
   }
 

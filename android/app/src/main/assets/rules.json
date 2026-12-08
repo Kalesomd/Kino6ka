@@ -17,15 +17,25 @@
   "pages": {
     "home": {
       "match": "^/$",
-      "keep": ["#top-head", ".b-content"]
+      "keep": [
+        "#top-head",
+        ".b-newest_slider_wrapper",
+        ".b-content"
+      ]
     },
     "search": {
       "match": "^/search",
-      "keep": ["#top-head", ".b-content"]
+      "keep": [
+        "#top-head",
+        ".b-content"
+      ]
     },
     "title": {
       "match": "^/(films|series|cartoons|animation|documentaries)/",
-      "keep": ["#top-head", ".b-content__main"],
+      "keep": [
+        "#top-head",
+        ".b-content__main"
+      ],
       "focus": "#player"
     }
   },
@@ -64,7 +74,6 @@
     ],
     "hideSelectors": [
       "#topnav-menu",
-      ".b-newest_slider_wrapper",
       ".b-dwnapp",
       ".b-collections__newest",
       "#footer",
