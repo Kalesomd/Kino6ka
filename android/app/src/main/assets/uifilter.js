@@ -1,0 +1,222 @@
+(function () {
+  if (window.__tvFilterInstalled) return;
+  window.__tvFilterInstalled = true;
+
+  var CFG = window.__tvFilterConfig || {};
+  var PAGES = CFG.pages || [];
+  var KEEP_ALWAYS = CFG.keepAlways || [];
+  var EXTRA_CSS = CFG.css || [];
+  var AD = CFG.adBlock || {};
+  var HIDE = AD.hide || [];
+  var PLAYER_STRATEGY = AD.playerStrategy || 'skip';
+
+  var root = document.documentElement;
+  if (root) root.style.visibility = 'hidden';
+
+  var pageRule = null;
+  var revealed = false;
+  var styleInstalled = false;
+
+  function installStyle() {
+    if (styleInstalled) return;
+    styleInstalled = true;
+    var style = document.createElement('style');
+    style.id = '__tv_filter_style';
+    style.textContent =
+      'html.tv-filter-on body *:not(.tv-show){display:none!important;}'
+      + 'html.tv-filter-on body .tv-hidden{display:none!important;}'
+      + 'body .tv-hidden{display:none!important;}'
+      + (EXTRA_CSS.length ? EXTRA_CSS.join('\n') : '');
+    (document.head || root).appendChild(style);
+  }
+
+  function matchPage() {
+    var path = location.pathname || '/';
+    for (var i = 0; i < PAGES.length; i++) {
+      try {
+        if (new RegExp(PAGES[i].match).test(path)) return PAGES[i];
+      } catch (e) {
+        /* некорректное правило — пропускаем */
+      }
+    }
+    return null;
+  }
+
+  function showSubtree(el) {
+    if (!el || el.nodeType !== 1) return;
+    el.classList.add('tv-show');
+    var kids = el.children;
+    for (var i = 0; i < kids.length; i++) showSubtree(kids[i]);
+  }
+
+  function showAncestors(el) {
+    var node = el.parentElement;
+    while (node && node !== root) {
+      node.classList.add('tv-show');
+      node = node.parentElement;
+    }
+  }
+
+  function hideMatches(scope) {
+    if (!scope || !scope.querySelectorAll) return;
+    for (var i = 0; i < HIDE.length; i++) {
+      var selector = HIDE[i];
+      try {
+        if (scope.matches && scope.matches(selector)) scope.classList.add('tv-hidden');
+        var found = scope.querySelectorAll(selector);
+        for (var j = 0; j < found.length; j++) found[j].classList.add('tv-hidden');
+      } catch (e) {
+        /* невалидный селектор — пропускаем */
+      }
+    }
+  }
+
+  function applyAllowList() {
+    for (var i = 0; i < pageRule.keep.length; i++) {
+      var nodes;
+      try {
+        nodes = document.querySelectorAll(pageRule.keep[i]);
+      } catch (e) {
+        continue;
+      }
+      for (var j = 0; j < nodes.length; j++) {
+        showSubtree(nodes[j]);
+        showAncestors(nodes[j]);
+      }
+    }
+    for (var k = 0; k < KEEP_ALWAYS.length; k++) {
+      var always;
+      try {
+        always = document.querySelectorAll(KEEP_ALWAYS[k]);
+      } catch (e) {
+        continue;
+      }
+      for (var m = 0; m < always.length; m++) {
+        showSubtree(always[m]);
+        showAncestors(always[m]);
+      }
+    }
+  }
+
+  function isAlwaysKeep(el) {
+    for (var i = 0; i < KEEP_ALWAYS.length; i++) {
+      try {
+        if (el.closest && el.closest(KEEP_ALWAYS[i])) return true;
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    return false;
+  }
+
+  function reveal() {
+    if (revealed) return;
+    revealed = true;
+    if (root) root.style.visibility = '';
+  }
+
+  function apply() {
+    if (!document.body) return false;
+    installStyle();
+
+    pageRule = matchPage();
+    if (pageRule) {
+      document.documentElement.classList.add('tv-filter-on');
+      applyAllowList();
+    }
+
+    hideMatches(document.body);
+    return true;
+  }
+
+  /* ---------- Динамически добавленные блоки ---------- */
+
+  var observer = new MutationObserver(function (mutations) {
+    for (var i = 0; i < mutations.length; i++) {
+      var added = mutations[i].addedNodes;
+      for (var j = 0; j < added.length; j++) {
+        var node = added[j];
+        if (!node || node.nodeType !== 1) continue;
+
+        if (pageRule) {
+          var insideKept = node.closest && node.closest('.tv-show');
+          if (insideKept || isAlwaysKeep(node)) showSubtree(node);
+        }
+        hideMatches(node);
+      }
+    }
+  });
+
+  function startObserver() {
+    if (!document.body) return;
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  /* ---------- L4: реклама в плеере ---------- */
+
+  function fixPlayerAds() {
+    if (!pageRule || pageRule.name !== 'title' || PLAYER_STRATEGY === 'none') return;
+
+    var skipButtons = document.querySelectorAll(
+      '.ad-skip,.skip-ad,#skip-ad,.preroll-skip,[class*="skip"][class*="ad"]'
+    );
+    for (var i = 0; i < skipButtons.length; i++) {
+      var button = skipButtons[i];
+      var rect = button.getBoundingClientRect();
+      if (rect.width > 4 && rect.height > 4) {
+        try { button.click(); } catch (e) { /* ignore */ }
+      }
+    }
+
+    var player = document.querySelector('#player');
+    if (!player) return;
+    var ads = player.querySelectorAll('[class*="advert"],[id*="advert"],.b-player-ad');
+    for (var j = 0; j < ads.length; j++) ads[j].classList.add('tv-hidden');
+  }
+
+  /* ---------- Popup-защита (L2) ---------- */
+
+  try {
+    window.open = function () { return null; };
+  } catch (e) {
+    /* ignore */
+  }
+
+  document.addEventListener('click', function (event) {
+    var link = event.target && event.target.closest
+      ? event.target.closest('a[target="_blank"]')
+      : null;
+    if (link) link.removeAttribute('target');
+  }, true);
+
+  /* ---------- Запуск ---------- */
+
+  function start() {
+    try {
+      apply();
+    } catch (e) {
+      /* фильтр не должен ломать страницу */
+    }
+    startObserver();
+    reveal();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+
+  // Сайт достраивает вёрстку после DOMContentLoaded — повторяем.
+  window.setTimeout(function () {
+    try { apply(); } catch (e) { /* ignore */ }
+    reveal();
+  }, 1000);
+
+  // Страховка: страница не должна остаться скрытой.
+  window.setTimeout(reveal, 2500);
+
+  if (PLAYER_STRATEGY !== 'none') {
+    window.setInterval(fixPlayerAds, 1000);
+  }
+})();

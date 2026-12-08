@@ -11,16 +11,26 @@ data class PageRule(
     val focus: String? = null,
 )
 
+data class AdBlockRule(
+    val blockHosts: List<String>,
+    val blockUrlPatterns: List<Regex>,
+    val hideSelectors: List<String>,
+    val playerStrategy: String,
+)
+
 /**
  * Настройки приложения из assets/rules.json.
- * На этапе 1 используются startUrl/mirrors/allowedHosts, остальные секции
- * (pages, adBlock, resume) подключаются на следующих этапах.
+ * Этапы 1–4: startUrl/mirrors/allowedHosts, pages (keep/focus), adBlock.
+ * Секция resume подключается на этапе 5.
  */
 class Rules private constructor(
     val startUrl: String,
     val mirrors: List<String>,
     val allowedHosts: List<String>,
     val pages: Map<String, PageRule>,
+    val keepAlways: List<String>,
+    val css: List<String>,
+    val adBlock: AdBlockRule,
 ) {
     companion object {
         private const val TAG = "Rules"
@@ -54,6 +64,9 @@ class Rules private constructor(
                 mirrors = mirrors,
                 allowedHosts = allowedHosts,
                 pages = parsePages(root.optJSONObject("pages")),
+                keepAlways = root.optJSONArray("keepAlways").toStringList(),
+                css = root.optJSONArray("css").toStringList(),
+                adBlock = parseAdBlock(root.optJSONObject("adBlock")),
             )
         }
 
@@ -77,6 +90,32 @@ class Rules private constructor(
                 )
             }
             return result
+        }
+
+        private fun parseAdBlock(adBlock: JSONObject?): AdBlockRule {
+            if (adBlock == null) {
+                return AdBlockRule(emptyList(), emptyList(), emptyList(), "skip")
+            }
+
+            val patterns = adBlock.optJSONArray("blockUrlPatterns").toStringList()
+                .mapNotNull { pattern ->
+                    runCatching { Regex(pattern, RegexOption.IGNORE_CASE) }.getOrElse {
+                        Log.w(TAG, "Invalid adBlock pattern '$pattern'", it)
+                        null
+                    }
+                }
+
+            return AdBlockRule(
+                blockHosts = adBlock.optJSONArray("blockHosts").toStringList()
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() },
+                blockUrlPatterns = patterns,
+                hideSelectors = adBlock.optJSONArray("hideSelectors").toStringList(),
+                playerStrategy = adBlock.optJSONObject("player")
+                    ?.optString("strategy")
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "skip",
+            )
         }
 
         private fun JSONArray?.toStringList(): List<String> {

@@ -17,22 +17,74 @@
   "pages": {
     "home": {
       "match": "^/$",
-      "keep": []
+      "keep": ["#top-head", ".b-content"]
     },
     "search": {
       "match": "^/search",
-      "keep": []
+      "keep": ["#top-head", ".b-content"]
     },
     "title": {
       "match": "^/(films|series|cartoons|animation|documentaries)/",
-      "keep": [],
+      "keep": ["#top-head", ".b-content__main"],
       "focus": "#player"
     }
   },
+  "keepAlways": [
+    "#top-head",
+    "#top-nav",
+    "#login-popup",
+    "#register-popup",
+    ".b-popup",
+    "#ps-overlay-wrap",
+    "#overlay",
+    "#hdrezka-ajax-block"
+  ],
+  "css": [
+    ".b-content__inline_items{width:calc(100vw - 40px)!important}",
+    ".b-content__inline_inner{width:auto!important}",
+    ".b-content__columns{padding-left:0!important;padding-right:0!important}",
+    ".b-content__main{width:min(680px,100%)!important;margin-left:auto!important;margin-right:auto!important;float:none!important}"
+  ],
   "adBlock": {
-    "blockHosts": [],
-    "blockUrlPatterns": [],
-    "hideSelectors": [],
+    "blockHosts": [
+      "franecki.net",
+      "getter.fun",
+      "bashirian.biz",
+      "godsave.lgbt",
+      "reichelcormier.bid",
+      "an.dittolytics.com"
+    ],
+    "blockUrlPatterns": [
+      "[?&]auid=",
+      "[?&]adwuid=",
+      "[?&]dmpguid=",
+      "/assets/pack/",
+      "/js/lib\\.js\\?gfp=",
+      "/j/andt\\.js"
+    ],
+    "hideSelectors": [
+      "#topnav-menu",
+      ".b-newest_slider_wrapper",
+      ".b-dwnapp",
+      ".b-collections__newest",
+      "#footer",
+      ".b-content .b-wrapper.nopadd",
+      ".b-content__inline_sidebar",
+      ".b-content__columns > *:not(.b-content__main)",
+      ".b-content__main > div[id]:not([class])",
+      "#hd-comments-list",
+      "#hd-comments-navigation",
+      "#comments-form",
+      "#addcomment-title",
+      ".b-post__actions",
+      ".b-post__social_holder_wrapper",
+      ".b-post__mixedtext",
+      ".b-post__partcontent",
+      ".b-sidetitle",
+      ".b-sidelist__holder",
+      "[class*='advert']",
+      "[id*='advert']"
+    ],
     "player": {
       "originRule": "same-document",
       "strategy": "skip"

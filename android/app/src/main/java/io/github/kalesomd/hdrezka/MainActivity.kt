@@ -33,6 +33,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var configurator: WebViewConfigurator
     private lateinit var keyMapper: TvKeyMapper
+    private lateinit var uiFilter: UiFilter
+    private var documentStartFilter = false
 
     private var pageHadError = false
     private var retryResetPending = false
@@ -59,11 +61,15 @@ class MainActivity : AppCompatActivity() {
         fullscreenContainer = findViewById(R.id.fullscreen_container)
 
         keyMapper = TvKeyMapper(webView, settings) { showKeyboard() }
-        configurator = WebViewConfigurator(webView, fullscreenContainer, rules)
+        val adBlocker = AdBlocker(rules.adBlock)
+        configurator = WebViewConfigurator(webView, fullscreenContainer, rules, adBlocker)
+        uiFilter = UiFilter(this, rules)
+        documentStartFilter = uiFilter.register(webView)
 
         configurator.onPageStarted = {
             pageHadError = false
             hideError()
+            if (!documentStartFilter) uiFilter.inject(webView)
         }
         configurator.onPageError = { error -> onPageError(error) }
         configurator.onPageFinished = { url ->
@@ -74,6 +80,7 @@ class MainActivity : AppCompatActivity() {
                 // масштаб страницы после ошибки сети; его запись в истории убираем.
                 webView.clearHistory()
             }
+            if (!documentStartFilter) uiFilter.inject(webView)
             webView.evaluateJavascript(tvKeysJs, null)
             applyJsSettings()
         }

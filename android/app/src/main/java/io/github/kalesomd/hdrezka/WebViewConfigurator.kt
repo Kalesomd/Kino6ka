@@ -10,10 +10,12 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import java.io.ByteArrayInputStream
 
 /**
  * Безопасная настройка WebView, клиенты и полноэкранное видео.
@@ -22,6 +24,7 @@ class WebViewConfigurator(
     private val webView: WebView,
     private val fullscreenContainer: FrameLayout,
     rules: Rules,
+    private val adBlocker: AdBlocker,
 ) {
     private val navigationGuard = NavigationGuard(rules.allowedHosts)
 
@@ -73,6 +76,23 @@ class WebViewConfigurator(
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                // L1: реклама по доменам и шаблонам URL из rules.json.
+                // Документ основного фрейма не трогаем — навигация уже под guard'ом.
+                if (request.isForMainFrame) return null
+                if (!adBlocker.isBlocked(request.url)) return null
+
+                Log.d(TAG, "Blocked ad request: ${request.url}")
+                return WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    ByteArrayInputStream(ByteArray(0)),
+                )
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,
