@@ -1,4 +1,4 @@
-package com.example.hdrezka
+package io.github.kalesomd.hdrezka
 
 import org.junit.Test
 

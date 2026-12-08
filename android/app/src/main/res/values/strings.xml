@@ -1,3 +1,25 @@
 <resources>
     <string name="app_name">HDrezka</string>
+    <string name="error_load_failed">Не удалось загрузить страницу.\nПроверьте подключение к интернету.</string>
+    <string name="retry">Повторить</string>
+    <string name="exit_hint">Нажмите «Назад» ещё раз, чтобы выйти</string>
+
+    <string name="settings_title">Настройки</string>
+    <string name="settings_seek_step">Шаг перемотки: %1$d с</string>
+    <string name="settings_resume_rewind">Откат при продолжении: %1$d с</string>
+    <string name="settings_subtitle_scale">Размер субтитров: %1$d%%</string>
+    <string name="settings_mirror_mode">Смена зеркал: %1$s</string>
+    <string name="settings_mirror_ask">спрашивать</string>
+    <string name="settings_mirror_auto">авто при сбое</string>
+    <string name="settings_autoplay">Автозапуск «Продолжить»: %1$s</string>
+    <string name="settings_on">включён</string>
+    <string name="settings_off">выключен</string>
+    <string name="settings_close">Закрыть</string>
+    <string name="settings_choice_seek">Шаг перемотки</string>
+    <string name="settings_choice_rewind">Откат при продолжении</string>
+    <string name="settings_choice_subtitles">Размер субтитров</string>
+    <string name="settings_choice_mirror">Смена зеркал</string>
+    <string name="settings_choice_autoplay">Автозапуск «Продолжить»</string>
+    <string name="settings_value_seconds">%1$d с</string>
+    <string name="settings_value_percent">%1$d %%</string>
 </resources>

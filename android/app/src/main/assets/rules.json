@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "startUrl": "https://hdrezka-home.tv/",
+  "mirrors": [
+    "https://hdrezka.ag/",
+    "https://hdrezka.fi/",
+    "https://hdrezka.sh/",
+    "https://hdrezka.website/"
+  ],
+  "allowedHosts": [
+    "hdrezka-home.tv",
+    "hdrezka.ag",
+    "hdrezka.fi",
+    "hdrezka.sh",
+    "hdrezka.website"
+  ],
+  "pages": {
+    "home": {
+      "match": "^/$",
+      "keep": []
+    },
+    "search": {
+      "match": "^/search",
+      "keep": []
+    },
+    "title": {
+      "match": "^/(films|series|cartoons|animation|documentaries)/",
+      "keep": [],
+      "focus": "#player"
+    }
+  },
+  "adBlock": {
+    "blockHosts": [],
+    "blockUrlPatterns": [],
+    "hideSelectors": [],
+    "player": {
+      "originRule": "same-document",
+      "strategy": "skip"
+    }
+  },
+  "resume": {
+    "playerOriginRule": "same-document",
+    "contentIdFrom": "dom:[data-post_id]",
+    "selectors": {
+      "translator": ".b-translator__item[data-translator_id]",
+      "episode": ".b-simple_episode__item[data-season_id][data-episode_id]",
+      "video": "#cdnplayer video"
+    },
+    "extras": {
+      "season": "data-season_id",
+      "episode": "data-episode_id",
+      "translator": "data-translator_id"
+    }
+  }
+}

@@ -1,0 +1,165 @@
+package io.github.kalesomd.hdrezka
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.os.Message
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+
+/**
+ * Безопасная настройка WebView, клиенты и полноэкранное видео.
+ */
+class WebViewConfigurator(
+    private val webView: WebView,
+    private val fullscreenContainer: FrameLayout,
+    rules: Rules,
+) {
+    private val navigationGuard = NavigationGuard(rules.allowedHosts)
+
+    var onPageStarted: (() -> Unit)? = null
+    var onPageFinished: ((String) -> Unit)? = null
+    var onPageError: ((WebResourceError) -> Unit)? = null
+
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    val isFullscreen: Boolean get() = customView != null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun configure() {
+        webView.setBackgroundColor(Color.BLACK)
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+        webView.isVerticalScrollBarEnabled = false
+        webView.isHorizontalScrollBarEnabled = false
+
+        with(webView.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+
+            allowFileAccess = false
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
+            mediaPlaybackRequiresUserGesture = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = false
+            displayZoomControls = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+
+            userAgentString = "$userAgentString HDrezkaTV/${BuildConfig.VERSION_NAME}"
+        }
+
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+
+        if (BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
+                // Этап 1: ограничиваем только навигацию основного фрейма.
+                // iframe-ы (плеер, CDN) начнём фильтровать на этапе 4,
+                // когда будут известны домены из анализа сайта.
+                if (!request.isForMainFrame) return false
+                val url = request.url.toString()
+                if (url == "about:blank") return false
+                return !navigationGuard.isAllowed(url)
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                onPageStarted?.invoke()
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                val history = view.copyBackForwardList()
+                Log.d(
+                    TAG,
+                    "onPageFinished $url bfl=${history.size} index=${history.currentIndex} canGoBack=${view.canGoBack()}",
+                )
+                onPageFinished?.invoke(url)
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                if (!request.isForMainFrame) return
+                Log.w(TAG, "Main frame error ${error.errorCode}: ${error.description} (${request.url})")
+                onPageError?.invoke(error)
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean = false
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                showFullscreen(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                exitFullscreen()
+            }
+        }
+    }
+
+    fun exitFullscreen() {
+        val view = customView ?: return
+        fullscreenContainer.removeView(view)
+        fullscreenContainer.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        customView = null
+
+        val callback = customViewCallback
+        customViewCallback = null
+        callback?.onCustomViewHidden()
+    }
+
+    private fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (customView != null) {
+            callback.onCustomViewHidden()
+            return
+        }
+
+        customView = view
+        customViewCallback = callback
+        fullscreenContainer.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        fullscreenContainer.visibility = View.VISIBLE
+        webView.visibility = View.INVISIBLE
+    }
+
+    private companion object {
+        const val TAG = "WebViewConfigurator"
+    }
+}

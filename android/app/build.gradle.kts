@@ -3,15 +3,15 @@ plugins {
 }
 
 android {
-    namespace = "com.example.hdrezka"
+    namespace = "io.github.kalesomd.hdrezka"
     compileSdk {
-        version = release(36) {
+        version = release(37) {
             minorApiLevel = 1
         }
     }
 
     defaultConfig {
-        applicationId = "com.example.hdrezka"
+        applicationId = "io.github.kalesomd.hdrezka"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -28,6 +28,9 @@ android {
                 "proguard-rules.pro"
             )
         }
+    }
+    buildFeatures {
+        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
