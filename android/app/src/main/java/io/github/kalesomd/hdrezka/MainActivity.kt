@@ -2,7 +2,10 @@ package io.github.kalesomd.hdrezka
 
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
 import android.view.View
@@ -12,6 +15,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -34,7 +38,30 @@ class MainActivity : AppCompatActivity() {
     private lateinit var configurator: WebViewConfigurator
     private lateinit var keyMapper: TvKeyMapper
     private lateinit var uiFilter: UiFilter
+    private lateinit var webBridge: WebBridge
+    private lateinit var menuButton: ImageButton
+    private lateinit var drawerLayer: View
+    private lateinit var drawerScrim: View
+    private lateinit var drawerPanel: View
+    private lateinit var drawerSearch: TextView
+
     private var documentStartFilter = false
+    private var drawerOpen = false
+    private var videoPlaying = false
+    private var menuRevealedByTouch = false
+    private val drawerItems = mutableListOf<View>()
+    private var drawerIndex = 0
+
+    private val menuHandler = Handler(Looper.getMainLooper())
+    private val hideMenuRunnable = Runnable {
+        menuRevealedByTouch = false
+        updateMenuButton()
+    }
+    private val showMenuOnPauseRunnable = Runnable {
+        videoPlaying = false
+        menuRevealedByTouch = false
+        updateMenuButton()
+    }
 
     private var pageHadError = false
     private var retryResetPending = false
@@ -59,16 +86,25 @@ class MainActivity : AppCompatActivity() {
         webView = findViewById(R.id.web_view)
         errorView = findViewById(R.id.error_view)
         fullscreenContainer = findViewById(R.id.fullscreen_container)
+        menuButton = findViewById(R.id.menu_button)
+        drawerLayer = findViewById(R.id.drawer_layer)
+        drawerScrim = findViewById(R.id.drawer_scrim)
+        drawerPanel = findViewById(R.id.drawer_panel)
+        drawerSearch = findViewById(R.id.drawer_search)
+        setupDrawer()
 
         keyMapper = TvKeyMapper(webView, settings) { showKeyboard() }
         val adBlocker = AdBlocker(rules.adBlock)
         configurator = WebViewConfigurator(webView, fullscreenContainer, rules, adBlocker)
         uiFilter = UiFilter(this, rules)
         documentStartFilter = uiFilter.register(webView)
+        webBridge = WebBridge(webView, contentOrigins()) { playing -> onPlaybackChanged(playing) }
+        webBridge.install()
 
         configurator.onPageStarted = {
             pageHadError = false
             hideError()
+            resetMenuForPage()
             if (!documentStartFilter) uiFilter.inject(webView)
         }
         configurator.onPageError = { error -> onPageError(error) }
@@ -96,18 +132,11 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // canGoBack() на некоторых WebView (эмулятор Android TV, Chrome 91)
-                // возвращает false при непустой истории, поэтому смотрим индекс.
-                val historyIndex = webView.copyBackForwardList().currentIndex
-
-                when {
-                    configurator.isFullscreen -> configurator.exitFullscreen()
-                    // Нативный goBack() на некоторых WebView не срабатывает,
-                    // а history.back() в странице — срабатывает.
-                    historyIndex > 0 -> webView.evaluateJavascript("history.back()", null)
-                    !isStartPage() -> webView.loadUrl(rules.startUrl)
-                    else -> confirmExit()
+                if (drawerOpen) {
+                    closeDrawer()
+                    return
                 }
+                handleBack()
             }
         })
 
@@ -122,6 +151,29 @@ class MainActivity : AppCompatActivity() {
         if (errorView.isVisible) return super.dispatchKeyEvent(event)
         // Диалог настроек — отдельное окно, его кнопки обрабатывает он сам.
         if (settingsDialog?.isShowing == true) return super.dispatchKeyEvent(event)
+        // В открытом меню фокус ходит по пунктам детерминированно.
+        if (drawerOpen) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        moveDrawerFocus(1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        moveDrawerFocus(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    -> {
+                        drawerItems.getOrNull(drawerIndex)?.performClick()
+                        return true
+                    }
+                }
+            }
+            return super.dispatchKeyEvent(event)
+        }
 
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
@@ -170,6 +222,11 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) onScreenTouched()
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
@@ -191,12 +248,170 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        menuHandler.removeCallbacksAndMessages(null)
         if (configurator.isFullscreen) configurator.exitFullscreen()
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.stopLoading()
         webView.destroy()
         super.onDestroy()
     }
+
+    /* ---------- Боковое меню (FR-10) ---------- */
+
+    private fun setupDrawer() {
+        findViewById<TextView>(R.id.drawer_version).text =
+            getString(R.string.menu_version, BuildConfig.VERSION_NAME)
+
+        menuButton.setOnClickListener {
+            if (drawerOpen) closeDrawer() else openDrawer()
+        }
+        drawerScrim.setOnClickListener { closeDrawer() }
+
+        val search = findViewById<View>(R.id.drawer_search)
+        val home = findViewById<View>(R.id.drawer_home)
+        val settingsItem = findViewById<View>(R.id.drawer_settings)
+        val refresh = findViewById<View>(R.id.drawer_refresh)
+        val back = findViewById<View>(R.id.drawer_back)
+        val exit = findViewById<View>(R.id.drawer_exit)
+        drawerItems.clear()
+        drawerItems.addAll(listOf(search, home, settingsItem, refresh, back, exit))
+
+        search.setOnClickListener {
+            closeDrawer()
+            focusSearch()
+        }
+        home.setOnClickListener {
+            closeDrawer()
+            webView.loadUrl(rules.startUrl)
+        }
+        settingsItem.setOnClickListener {
+            closeDrawer()
+            showSettings()
+        }
+        refresh.setOnClickListener {
+            closeDrawer()
+            webView.reload()
+        }
+        back.setOnClickListener {
+            closeDrawer()
+            handleBack()
+        }
+        exit.setOnClickListener {
+            closeDrawer()
+            finish()
+        }
+    }
+
+    private fun openDrawer() {
+        if (drawerOpen) return
+        drawerOpen = true
+        menuButton.setImageResource(R.drawable.ic_close)
+        menuButton.contentDescription = getString(R.string.menu_close)
+        drawerLayer.visibility = View.VISIBLE
+        drawerScrim.alpha = 0f
+        drawerPanel.translationX = -2_000f
+
+        drawerPanel.post {
+            if (!drawerOpen) return@post
+            drawerPanel.translationX = -drawerPanel.width.toFloat()
+            drawerPanel.animate()
+                .translationX(0f)
+                .setDuration(DRAWER_ANIM_MS)
+                .start()
+            drawerScrim.animate().alpha(1f).setDuration(DRAWER_ANIM_MS).start()
+        }
+
+        updateMenuButton()
+        drawerIndex = 0
+        drawerSearch.post { drawerItems.getOrNull(0)?.requestFocus() }
+    }
+
+    private fun moveDrawerFocus(delta: Int) {
+        if (drawerItems.isEmpty()) return
+        drawerIndex = (drawerIndex + delta).coerceIn(0, drawerItems.lastIndex)
+        drawerItems[drawerIndex].requestFocus()
+    }
+
+    private fun closeDrawer() {
+        if (!drawerOpen) return
+        drawerOpen = false
+        menuButton.setImageResource(R.drawable.ic_menu)
+        menuButton.contentDescription = getString(R.string.menu_open)
+        drawerPanel.animate()
+            .translationX(-drawerPanel.width.toFloat())
+            .setDuration(DRAWER_ANIM_MS)
+            .withEndAction {
+                if (!drawerOpen) drawerLayer.visibility = View.GONE
+            }
+            .start()
+        drawerScrim.animate().alpha(0f).setDuration(DRAWER_ANIM_MS).start()
+        updateMenuButton()
+        webView.requestFocus()
+    }
+
+    private fun onScreenTouched() {
+        if (drawerOpen) return
+        if (!videoPlaying && !configurator.isFullscreen) return
+        menuRevealedByTouch = true
+        updateMenuButton()
+        menuHandler.removeCallbacks(hideMenuRunnable)
+        menuHandler.postDelayed(hideMenuRunnable, MENU_AUTO_HIDE_MS)
+    }
+
+    private fun onPlaybackChanged(playing: Boolean) {
+        if (playing) {
+            menuHandler.removeCallbacks(showMenuOnPauseRunnable)
+            if (videoPlaying) return
+            videoPlaying = true
+            menuRevealedByTouch = false
+            menuHandler.removeCallbacks(hideMenuRunnable)
+            updateMenuButton()
+        } else {
+            // Небольшая задержка: переключение качества/источника не должно
+            // заставлять иконку мигать на каждом buffer-событии.
+            menuHandler.removeCallbacks(showMenuOnPauseRunnable)
+            menuHandler.postDelayed(showMenuOnPauseRunnable, PLAYBACK_STOP_DELAY_MS)
+        }
+    }
+
+    private fun resetMenuForPage() {
+        menuHandler.removeCallbacks(hideMenuRunnable)
+        menuHandler.removeCallbacks(showMenuOnPauseRunnable)
+        videoPlaying = false
+        menuRevealedByTouch = false
+        updateMenuButton()
+    }
+
+    private fun updateMenuButton() {
+        menuButton.isVisible = drawerOpen || !videoPlaying || menuRevealedByTouch
+    }
+
+    private fun focusSearch() {
+        webView.evaluateJavascript(
+            "(window.__tvFocusSearch && window.__tvFocusSearch()) || false",
+        ) { result ->
+            if (result?.contains("true") == true) {
+                webView.post { showKeyboard() }
+            }
+        }
+    }
+
+    private fun handleBack() {
+        // canGoBack() на некоторых WebView (эмулятор Android TV, Chrome 91)
+        // возвращает false при непустой истории, поэтому смотрим индекс.
+        val historyIndex = webView.copyBackForwardList().currentIndex
+        when {
+            configurator.isFullscreen -> configurator.exitFullscreen()
+            // Нативный goBack() на некоторых WebView не срабатывает,
+            // а history.back() в странице — срабатывает.
+            historyIndex > 0 -> webView.evaluateJavascript("history.back()", null)
+            !isStartPage() -> webView.loadUrl(rules.startUrl)
+            else -> confirmExit()
+        }
+    }
+
+    private fun contentOrigins(): Set<String> =
+        rules.allowedHosts.map { "https://$it" }.toSet()
 
     private fun onPageError(error: WebResourceError) {
         pageHadError = true
@@ -269,5 +484,8 @@ class MainActivity : AppCompatActivity() {
         const val ABOUT_BLANK = "about:blank"
         const val DEFAULT_TITLE_FOCUS = "#player"
         const val EXIT_CONFIRM_TIMEOUT_MS = 2_000L
+        const val DRAWER_ANIM_MS = 180L
+        const val MENU_AUTO_HIDE_MS = 4_000L
+        const val PLAYBACK_STOP_DELAY_MS = 1_200L
     }
 }

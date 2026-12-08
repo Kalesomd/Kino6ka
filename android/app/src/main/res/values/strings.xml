@@ -22,4 +22,14 @@
     <string name="settings_choice_autoplay">Автозапуск «Продолжить»</string>
     <string name="settings_value_seconds">%1$d с</string>
     <string name="settings_value_percent">%1$d %%</string>
+
+    <string name="menu_open">Меню</string>
+    <string name="menu_close">Закрыть меню</string>
+    <string name="menu_search">Поиск</string>
+    <string name="menu_home">Главная</string>
+    <string name="menu_settings">Настройки</string>
+    <string name="menu_refresh">Обновить</string>
+    <string name="menu_back">Назад</string>
+    <string name="menu_exit">Выход</string>
+    <string name="menu_version">Версия %1$s</string>
 </resources>

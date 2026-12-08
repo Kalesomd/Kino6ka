@@ -104,6 +104,12 @@
     }
   }
 
+  function markDpad() {
+    if (document.body && !document.body.classList.contains('tv-dpad')) {
+      document.body.classList.add('tv-dpad');
+    }
+  }
+
   // Карусель новинок сдвигается не скроллом страницы, а кнопками prev/next.
   // Если фокус уходит на карточку за краем, прокручиваем карусель и
   // возвращаем фокус уже на видимую карточку.
@@ -127,6 +133,7 @@
   }
 
   function nav(direction) {
+    markDpad();
     window.__tvUserNavigated = true;
     var target = pick(direction);
     if (!target) {
@@ -244,6 +251,40 @@
     return !!player && player === el;
   }
 
+  /* ---------- Состояние для Kotlin ---------- */
+
+  var lastPlaybackState = null;
+
+  function isAnyVideoPlaying() {
+    var videos = document.getElementsByTagName('video');
+    for (var i = 0; i < videos.length; i++) {
+      var video = videos[i];
+      if (!video.paused && !video.ended) return true;
+    }
+    return false;
+  }
+
+  function postPlaybackState() {
+    if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
+    var playing = isAnyVideoPlaying();
+    if (playing === lastPlaybackState) return;
+    lastPlaybackState = playing;
+    try {
+      window.tvHost.postMessage(JSON.stringify({ type: 'playback', playing: playing }));
+    } catch (e) {
+      /* мост недоступен (старый WebView) */
+    }
+  }
+
+  function focusSearch() {
+    var el = document.getElementById('search-field');
+    if (!el) return false;
+    try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+    focusElement(el);
+    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
+    return true;
+  }
+
   function enhancePlayer() {
     var player = playerElement();
     if (!player) return;
@@ -252,6 +293,7 @@
   }
 
   function activate() {
+    markDpad();
     var el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return 'none';
 
@@ -278,9 +320,33 @@
     if (document.getElementById('__tv_focus_style')) return;
     var style = document.createElement('style');
     style.id = '__tv_focus_style';
-    style.textContent = ':focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
-      + '[data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}';
+    style.textContent = 'html body.tv-dpad :focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
+      + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}';
     (document.head || document.documentElement).appendChild(style);
+  }
+
+  // Тач-цели: фильтры и второстепенные ссылки увеличиваются до удобного
+  // для пальца размера. Включается только после первого касания.
+  function ensureTouchStyle() {
+    if (document.getElementById('__tv_touch_style')) return;
+    var style = document.createElement('style');
+    style.id = '__tv_touch_style';
+    style.textContent = 'body.tv-touch .b-content__main_filters a{padding:16px 12px!important;display:inline-block!important;}'
+      + 'body.tv-touch .b-content__main_filters{height:auto!important;line-height:1.3!important;}'
+      + 'body.tv-touch .b-tophead__login,body.tv-touch .b-tophead__register_page{padding:8px 6px!important;}'
+      + 'body.tv-touch .b-search__submit{min-width:48px!important;height:48px!important;}'
+      + 'body.tv-touch .b-newest_slider .cntrl{width:64px!important;}';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  // Режим ввода запоминаем между страницами, чтобы тач-цели не «прыгали»
+  // после перехода и не требовали первого касания.
+  function restoreInputMode() {
+    var touch = null;
+    try { touch = localStorage.getItem('tv:touch'); } catch (e) { /* ignore */ }
+    if (touch !== '1' || !document.body) return;
+    document.body.classList.add('tv-touch');
+    ensureTouchStyle();
   }
 
   function ensureCueStyle() {
@@ -495,6 +561,18 @@
 
   window.addEventListener('scroll', scheduleSave, { passive: true });
 
+  document.addEventListener('touchstart', function () {
+    if (!document.body) return;
+    try { localStorage.setItem('tv:touch', '1'); } catch (e) { /* ignore */ }
+    document.body.classList.remove('tv-dpad');
+    document.body.classList.add('tv-touch');
+    ensureTouchStyle();
+  }, true);
+
+  document.addEventListener('play', postPlaybackState, true);
+  document.addEventListener('pause', postPlaybackState, true);
+  document.addEventListener('ended', postPlaybackState, true);
+
   document.addEventListener('click', function (event) {
     var target = event.target;
     var link = target && target.closest ? target.closest('a[href]') : null;
@@ -515,8 +593,11 @@
   window.__tvActivate = activate;
   window.__tvMedia = media;
   window.__tvApplySettings = applySettings;
+  window.__tvFocusSearch = focusSearch;
 
   ensureFocusStyle();
+  ensureTouchStyle();
+  restoreInputMode();
   ensureCueStyle();
   enhancePlayer();
   normalizeLayout();
@@ -525,4 +606,7 @@
   if (!restoreState()) {
     focusTitlePlayer();
   }
+
+  window.setInterval(postPlaybackState, 2000);
+  window.setTimeout(postPlaybackState, 1200);
 })();
