@@ -56,6 +56,10 @@
     ".b-content__main{width:min(680px,100%)!important;margin-left:auto!important;margin-right:auto!important;float:none!important}",
     ".b-player > div:not([class]){display:none!important}"
   ],
+  "remoteRules": {
+    "url": "",
+    "sha256": ""
+  },
   "adBlock": {
     "blockHosts": [
       "franecki.net",

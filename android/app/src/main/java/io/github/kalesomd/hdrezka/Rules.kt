@@ -42,6 +42,8 @@ class Rules private constructor(
     val css: List<String>,
     val adBlock: AdBlockRule,
     val resume: ResumeRule?,
+    val remoteRulesUrl: String,
+    val remoteRulesSha256: String,
 ) {
     companion object {
         private const val TAG = "Rules"
@@ -79,6 +81,16 @@ class Rules private constructor(
                 css = root.optJSONArray("css").toStringList(),
                 adBlock = parseAdBlock(root.optJSONObject("adBlock")),
                 resume = parseResume(root.optJSONObject("resume")),
+                remoteRulesUrl = root.optJSONObject("remoteRules")
+                    ?.optString("url")
+                    .orEmpty()
+                    .takeIf { it.startsWith("https://") }
+                    .orEmpty(),
+                remoteRulesSha256 = root.optJSONObject("remoteRules")
+                    ?.optString("sha256")
+                    .orEmpty()
+                    .trim()
+                    .lowercase(),
             )
         }
 

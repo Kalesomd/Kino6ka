@@ -30,7 +30,8 @@ class WebViewConfigurator(
 
     var onPageStarted: (() -> Unit)? = null
     var onPageFinished: ((String) -> Unit)? = null
-    var onPageError: ((WebResourceError) -> Unit)? = null
+    var onPageError: ((WebResourceError, String) -> Unit)? = null
+    var onHttpError: ((Int, String) -> Unit)? = null
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -126,7 +127,18 @@ class WebViewConfigurator(
             ) {
                 if (!request.isForMainFrame) return
                 Log.w(TAG, "Main frame error ${error.errorCode}: ${error.description} (${request.url})")
-                onPageError?.invoke(error)
+                onPageError?.invoke(error, request.url.toString())
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse,
+            ) {
+                if (!request.isForMainFrame) return
+                if (errorResponse.statusCode < 500) return
+                Log.w(TAG, "Main frame HTTP ${errorResponse.statusCode} (${request.url})")
+                onHttpError?.invoke(errorResponse.statusCode, request.url.toString())
             }
         }
 

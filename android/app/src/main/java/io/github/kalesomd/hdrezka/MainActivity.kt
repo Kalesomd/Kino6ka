@@ -11,8 +11,9 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.webkit.WebResourceError
+import android.webkit.CookieManager
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -27,6 +28,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -35,6 +38,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: SettingsStore
     private lateinit var resumeStore: ResumeStore
     private lateinit var playbackTracker: PlaybackTracker
+    private lateinit var remoteRules: RemoteRules
+    private lateinit var mirrorManager: MirrorManager
     private lateinit var webView: WebView
     private lateinit var errorView: View
     private lateinit var fullscreenContainer: FrameLayout
@@ -48,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerPanel: View
     private lateinit var drawerSearch: TextView
     private lateinit var drawerResume: TextView
+    private lateinit var drawerMirror: TextView
+    private lateinit var drawerAbout: TextView
 
     private var documentStartFilter = false
     private var drawerOpen = false
@@ -61,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var swallowFullscreenTap = false
     private var fullscreenGestureActive = false
     private var pendingResume: ResumeEntry? = null
+    private var lastMirrorSwitchElapsed = 0L
     private val drawerItems = mutableListOf<View>()
     private var drawerIndex = 0
 
@@ -90,10 +98,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        rules = Rules.load(this)
         settings = SettingsStore(this)
         resumeStore = ResumeStore(this)
         playbackTracker = PlaybackTracker(resumeStore)
+        remoteRules = RemoteRules(this)
+        rules = remoteRules.loadCached() ?: Rules.load(this)
+        mirrorManager = MirrorManager(
+            startUrl = rules.startUrl,
+            mirrors = rules.mirrors,
+            allowedHosts = rules.allowedHosts,
+            mirrorMode = { settings.mirrorMode },
+            lastMirror = { settings.lastMirror },
+            saveLastMirror = { settings.lastMirror = it },
+        )
 
         setContentView(R.layout.activity_main)
         enableEdgeToEdge()
@@ -109,6 +126,8 @@ class MainActivity : AppCompatActivity() {
         drawerPanel = findViewById(R.id.drawer_panel)
         drawerSearch = findViewById(R.id.drawer_search)
         drawerResume = findViewById(R.id.drawer_resume)
+        drawerMirror = findViewById(R.id.drawer_mirror)
+        drawerAbout = findViewById(R.id.drawer_about)
         setupDrawer()
         updateResumeItem()
 
@@ -133,9 +152,11 @@ class MainActivity : AppCompatActivity() {
             resetMenuForPage()
             if (!documentStartFilter) uiFilter.inject(webView)
         }
-        configurator.onPageError = { error -> onPageError(error) }
+        configurator.onPageError = { error, url -> onPageError(error.errorCode, url) }
+        configurator.onHttpError = { code, url -> onPageError(-code, url) }
         configurator.onPageFinished = { url ->
             if (!pageHadError) hideError()
+            mirrorManager.onSuccess(url)
             if (retryResetPending && url != ABOUT_BLANK) {
                 retryResetPending = false
                 // Промежуточный about:blank нужен, чтобы WebView пересчитал
@@ -147,15 +168,20 @@ class MainActivity : AppCompatActivity() {
             applyJsSettings()
             applyPendingResume(url)
             updateResumeItem()
+            updateDrawerLabels()
         }
         configurator.configure()
 
         findViewById<Button>(R.id.error_retry).setOnClickListener {
             hideError()
+            mirrorManager.cancelStartup()
             val target = webView.url ?: rules.startUrl
             retryResetPending = true
             webView.loadUrl(ABOUT_BLANK)
             webView.post { webView.loadUrl(target) }
+        }
+        findViewById<Button>(R.id.error_mirrors).setOnClickListener {
+            showMirrorDialog(webView.url)
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -168,13 +194,17 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        remoteRules.fetchAsync(rules.remoteRulesUrl, rules.remoteRulesSha256)
+
         if (savedInstanceState == null) {
+            mirrorManager.beginStartup()
             val resume = resumeStore.latest()
             if (resume != null && settings.autoplayResume) {
                 pendingResume = resume
+                mirrorManager.rememberAttempt(resume.url)
                 webView.loadUrl(resume.url)
             } else {
-                webView.loadUrl(rules.startUrl)
+                webView.loadUrl(mirrorManager.initialUrl())
                 if (resume != null) showResumePrompt(resume)
             }
         } else {
@@ -394,12 +424,14 @@ class MainActivity : AppCompatActivity() {
         val search = findViewById<View>(R.id.drawer_search)
         val home = findViewById<View>(R.id.drawer_home)
         val settingsItem = findViewById<View>(R.id.drawer_settings)
+        val mirrorItem = findViewById<View>(R.id.drawer_mirror)
         val refresh = findViewById<View>(R.id.drawer_refresh)
         val back = findViewById<View>(R.id.drawer_back)
+        val about = findViewById<View>(R.id.drawer_about)
         val exit = findViewById<View>(R.id.drawer_exit)
         drawerItems.clear()
         drawerItems.addAll(
-            listOf(drawerResume, search, home, settingsItem, refresh, back, exit),
+            listOf(drawerResume, search, home, settingsItem, mirrorItem, refresh, back, about, exit),
         )
 
         drawerResume.setOnClickListener {
@@ -419,6 +451,10 @@ class MainActivity : AppCompatActivity() {
             closeDrawer()
             showSettings()
         }
+        mirrorItem.setOnClickListener {
+            closeDrawer()
+            showMirrorDialog(webView.url)
+        }
         refresh.setOnClickListener {
             closeDrawer()
             webView.reload()
@@ -426,6 +462,10 @@ class MainActivity : AppCompatActivity() {
         back.setOnClickListener {
             closeDrawer()
             handleBack()
+        }
+        about.setOnClickListener {
+            closeDrawer()
+            showAbout()
         }
         exit.setOnClickListener {
             closeDrawer()
@@ -454,6 +494,7 @@ class MainActivity : AppCompatActivity() {
 
         updateMenuButton()
         updateResumeItem()
+        updateDrawerLabels()
         drawerIndex = drawerItems.indexOfFirst { it.isVisible }.coerceAtLeast(0)
         drawerSearch.post { drawerItems.getOrNull(drawerIndex)?.requestFocus() }
     }
@@ -636,11 +677,127 @@ class MainActivity : AppCompatActivity() {
     private fun contentOrigins(): Set<String> =
         rules.allowedHosts.map { "https://$it" }.toSet()
 
-    private fun onPageError(error: WebResourceError) {
+    private fun onPageError(code: Int, url: String) {
+        val retryable = code == WebViewClient.ERROR_HOST_LOOKUP ||
+            code == WebViewClient.ERROR_CONNECT ||
+            code == WebViewClient.ERROR_TIMEOUT ||
+            code <= -500
+        if (retryable) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastMirrorSwitchElapsed > MIRROR_SWITCH_DEBOUNCE_MS) {
+                val next = mirrorManager.autoSwitch(url, isLoggedIn(url))
+                if (next != null) {
+                    lastMirrorSwitchElapsed = now
+                    pageHadError = false
+                    hideError()
+                    webView.loadUrl(next)
+                    return
+                }
+            }
+        }
+
         pageHadError = true
         errorView.visibility = View.VISIBLE
         findViewById<TextView>(R.id.error_text).text = getString(R.string.error_load_failed)
         findViewById<Button>(R.id.error_retry).requestFocus()
+    }
+
+    private fun isLoggedIn(url: String): Boolean {
+        val cookie = CookieManager.getInstance().getCookie(url) ?: return false
+        return cookie.split(';').any { raw ->
+            val part = raw.trim()
+            if (!part.startsWith("dle_user_id=")) return@any false
+            val value = part.substringAfter('=', "")
+            value.isNotEmpty() && value != "0" && value != "-1"
+        }
+    }
+
+    private fun showMirrorDialog(currentUrl: String?) {
+        val origins = mirrorManager.candidates()
+        if (origins.isEmpty()) return
+        val currentHost = currentUrl?.let { Uri.parse(it).host }
+        val labels = origins.map { origin ->
+            val host = Uri.parse(origin).host.orEmpty()
+            if (host.equals(currentHost, ignoreCase = true)) {
+                getString(R.string.mirror_current, host)
+            } else {
+                host
+            }
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mirrors_title)
+            .setItems(labels) { _, which ->
+                val origin = origins[which]
+                val host = Uri.parse(origin).host.orEmpty()
+                if (host.equals(currentHost, ignoreCase = true)) return@setItems
+                if (isLoggedIn(currentUrl ?: origin)) {
+                    confirmMirrorSwitch(origin, currentUrl)
+                } else {
+                    loadMirror(origin, currentUrl)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirmMirrorSwitch(origin: String, currentUrl: String?) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mirror_switch_title)
+            .setMessage(R.string.mirror_switch_warning)
+            .setPositiveButton(R.string.mirror_switch) { _, _ -> loadMirror(origin, currentUrl) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun loadMirror(origin: String, currentUrl: String?) {
+        mirrorManager.cancelStartup()
+        hideError()
+        val target = if (currentUrl != null && mirrorManager.isAllowed(currentUrl)) {
+            mirrorManager.remap(currentUrl, origin)
+        } else {
+            mirrorManager.join(origin, "/")
+        }
+        webView.loadUrl(target)
+    }
+
+    private fun showAbout() {
+        val host = Uri.parse(webView.url ?: rules.startUrl).host ?: rules.allowedHosts.first()
+        val cachedAt = remoteRules.cachedAt()
+        val rulesSource = if (cachedAt > 0) {
+            val formatted = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                .format(Date(cachedAt))
+            getString(R.string.about_rules_remote, formatted)
+        } else {
+            getString(R.string.about_rules_builtin)
+        }
+        val login = getString(
+            if (isLoggedIn(webView.url ?: rules.startUrl)) {
+                R.string.about_login_yes
+            } else {
+                R.string.about_login_no
+            },
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.about_title)
+            .setMessage(
+                getString(
+                    R.string.about_text,
+                    BuildConfig.VERSION_NAME,
+                    host,
+                    rulesSource,
+                    login,
+                ),
+            )
+            .setPositiveButton(R.string.about_close, null)
+            .show()
+    }
+
+    private fun updateDrawerLabels() {
+        if (!::drawerMirror.isInitialized || !::webView.isInitialized) return
+        val host = Uri.parse(webView.url ?: rules.startUrl).host
+            ?: rules.allowedHosts.firstOrNull().orEmpty()
+        drawerMirror.text = getString(R.string.menu_mirror, host)
     }
 
     private fun hideError() {
@@ -730,5 +887,6 @@ class MainActivity : AppCompatActivity() {
         const val SINGLE_TAP_DELAY_MS = 280L
         const val TAP_SLOP_PX = 40f
         const val FULLSCREEN_CONTROLS_ZONE = 0.78f
+        const val MIRROR_SWITCH_DEBOUNCE_MS = 1_500L
     }
 }

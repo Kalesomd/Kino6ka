@@ -30,6 +30,22 @@
     <string name="resume_message">«%1$s»\nОстановились на %2$s</string>
     <string name="resume_continue">Продолжить</string>
     <string name="resume_later">Позже</string>
+
+    <string name="menu_mirror">Зеркало: %1$s</string>
+    <string name="menu_about">О приложении</string>
+    <string name="mirrors_title">Выберите зеркало</string>
+    <string name="mirrors_choose">Выбрать зеркало</string>
+    <string name="mirror_current">%1$s (текущее)</string>
+    <string name="mirror_switch_title">Сменить зеркало?</string>
+    <string name="mirror_switch_warning">Вход привязан к домену. На новом зеркале, скорее всего, придётся войти заново.</string>
+    <string name="mirror_switch">Сменить</string>
+    <string name="about_title">О приложении</string>
+    <string name="about_text">HDrezka TV %1$s\nЗеркало: %2$s\nПравила: %3$s\nВход: %4$s</string>
+    <string name="about_rules_builtin">встроенные</string>
+    <string name="about_rules_remote">удалённые (%1$s)</string>
+    <string name="about_login_yes">выполнен</string>
+    <string name="about_login_no">нет</string>
+    <string name="about_close">Закрыть</string>
     <string name="menu_search">Поиск</string>
     <string name="menu_home">Главная</string>
     <string name="menu_settings">Настройки</string>

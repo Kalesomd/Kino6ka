@@ -42,6 +42,15 @@
             android:minWidth="220dp"
             android:text="@string/retry"
             android:textSize="20sp" />
+
+        <Button
+            android:id="@+id/error_mirrors"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minWidth="220dp"
+            android:text="@string/mirrors_choose"
+            android:textSize="20sp" />
     </LinearLayout>
 
     <FrameLayout
@@ -133,6 +142,10 @@
                         android:text="@string/menu_settings" />
 
                     <TextView
+                        android:id="@+id/drawer_mirror"
+                        style="@style/DrawerItem" />
+
+                    <TextView
                         android:id="@+id/drawer_refresh"
                         style="@style/DrawerItem"
                         android:text="@string/menu_refresh" />
@@ -141,6 +154,11 @@
                         android:id="@+id/drawer_back"
                         style="@style/DrawerItem"
                         android:text="@string/menu_back" />
+
+                    <TextView
+                        android:id="@+id/drawer_about"
+                        style="@style/DrawerItem"
+                        android:text="@string/menu_about" />
                 </LinearLayout>
             </ScrollView>
 

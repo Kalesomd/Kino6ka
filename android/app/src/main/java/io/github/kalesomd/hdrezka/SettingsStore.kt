@@ -50,6 +50,13 @@ class SettingsStore(context: Context) {
             prefs.edit().putBoolean(KEY_AUTOPLAY_RESUME, value).apply()
         }
 
+    /** Последнее рабочее зеркало в виде scheme://host. */
+    var lastMirror: String?
+        get() = prefs.getString(KEY_LAST_MIRROR, null)?.takeIf { it.isNotEmpty() }
+        set(value) {
+            prefs.edit().putString(KEY_LAST_MIRROR, value).apply()
+        }
+
     companion object {
         val SEEK_STEPS = intArrayOf(10, 30, 60)
         val REWIND_STEPS = intArrayOf(0, 3, 5, 10)
@@ -68,5 +75,6 @@ class SettingsStore(context: Context) {
         private const val KEY_SUBTITLE_SCALE = "subtitle_scale"
         private const val KEY_MIRROR_MODE = "mirror_mode"
         private const val KEY_AUTOPLAY_RESUME = "autoplay_resume"
+        private const val KEY_LAST_MIRROR = "last_mirror"
     }
 }
