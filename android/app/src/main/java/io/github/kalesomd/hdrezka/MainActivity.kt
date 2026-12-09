@@ -17,6 +17,8 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -28,6 +30,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playbackTracker: PlaybackTracker
     private lateinit var remoteRules: RemoteRules
     private lateinit var mirrorManager: MirrorManager
+    private lateinit var updater: Updater
     private lateinit var webView: WebView
     private lateinit var errorView: View
     private lateinit var fullscreenContainer: FrameLayout
@@ -55,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerResume: TextView
     private lateinit var drawerMirror: TextView
     private lateinit var drawerAbout: TextView
+    private lateinit var drawerUpdates: TextView
 
     private var documentStartFilter = false
     private var drawerOpen = false
@@ -69,6 +74,10 @@ class MainActivity : AppCompatActivity() {
     private var fullscreenGestureActive = false
     private var pendingResume: ResumeEntry? = null
     private var lastMirrorSwitchElapsed = 0L
+    private var updateDialog: AlertDialog? = null
+    private var progressDialog: AlertDialog? = null
+    private var pendingInstallFile: File? = null
+    private var updateCheckInProgress = false
     private val drawerItems = mutableListOf<View>()
     private var drawerIndex = 0
 
@@ -103,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         playbackTracker = PlaybackTracker(resumeStore)
         remoteRules = RemoteRules(this)
         rules = remoteRules.loadCached() ?: Rules.load(this)
+        updater = Updater(this)
         mirrorManager = MirrorManager(
             startUrl = rules.startUrl,
             mirrors = rules.mirrors,
@@ -128,6 +138,7 @@ class MainActivity : AppCompatActivity() {
         drawerResume = findViewById(R.id.drawer_resume)
         drawerMirror = findViewById(R.id.drawer_mirror)
         drawerAbout = findViewById(R.id.drawer_about)
+        drawerUpdates = findViewById(R.id.drawer_updates)
         setupDrawer()
         updateResumeItem()
 
@@ -195,6 +206,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         remoteRules.fetchAsync(rules.remoteRulesUrl, rules.remoteRulesSha256)
+
+        window.decorView.postDelayed({
+            if (!isFinishing && !isDestroyed) checkForUpdates(force = false)
+        }, UPDATE_CHECK_DELAY_MS)
 
         if (savedInstanceState == null) {
             mirrorManager.beginStartup()
@@ -388,6 +403,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        if (::updater.isInitialized) {
+            val file = pendingInstallFile
+            if (file != null && updater.canInstallPackages()) {
+                pendingInstallFile = null
+                updater.install(this, file)
+            }
+        }
     }
 
     override fun onPause() {
@@ -428,10 +450,14 @@ class MainActivity : AppCompatActivity() {
         val refresh = findViewById<View>(R.id.drawer_refresh)
         val back = findViewById<View>(R.id.drawer_back)
         val about = findViewById<View>(R.id.drawer_about)
+        val updates = findViewById<View>(R.id.drawer_updates)
         val exit = findViewById<View>(R.id.drawer_exit)
         drawerItems.clear()
         drawerItems.addAll(
-            listOf(drawerResume, search, home, settingsItem, mirrorItem, refresh, back, about, exit),
+            listOf(
+                drawerResume, search, home, settingsItem, mirrorItem,
+                refresh, back, about, updates, exit,
+            ),
         )
 
         drawerResume.setOnClickListener {
@@ -466,6 +492,10 @@ class MainActivity : AppCompatActivity() {
         about.setOnClickListener {
             closeDrawer()
             showAbout()
+        }
+        updates.setOnClickListener {
+            closeDrawer()
+            checkForUpdates(force = true)
         }
         exit.setOnClickListener {
             closeDrawer()
@@ -800,6 +830,106 @@ class MainActivity : AppCompatActivity() {
         drawerMirror.text = getString(R.string.menu_mirror, host)
     }
 
+    /* ---------- Обновления (FR-5) ---------- */
+
+    private fun checkForUpdates(force: Boolean) {
+        if (updateCheckInProgress || isFinishing || isDestroyed) return
+        updateCheckInProgress = true
+        if (force) Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show()
+
+        updater.checkAsync(force) { result ->
+            updateCheckInProgress = false
+            if (isFinishing || isDestroyed) return@checkAsync
+            when (result) {
+                is UpdateResult.Available -> showUpdateDialog(result.info)
+                UpdateResult.UpToDate -> if (force) {
+                    Toast.makeText(this, R.string.update_latest, Toast.LENGTH_SHORT).show()
+                }
+                UpdateResult.Skipped -> Unit
+                is UpdateResult.Error -> if (force) {
+                    Toast.makeText(this, R.string.update_check_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        if (updateDialog?.isShowing == true) return
+        val sizeMb = String.format(Locale.US, "%.1f", info.size / (1024.0 * 1024.0))
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_available_title)
+            .setMessage(getString(R.string.update_available_message, info.version, sizeMb))
+            .setPositiveButton(R.string.update_now) { _, _ -> startUpdateDownload(info) }
+            .setNegativeButton(R.string.update_later) { _, _ -> updater.skip(info.tag) }
+            .setOnDismissListener { updateDialog = null }
+            .show()
+    }
+
+    private fun startUpdateDownload(info: UpdateInfo) {
+        if (progressDialog?.isShowing == true) return
+        val density = resources.displayMetrics.density
+        val padding = (24 * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, 0)
+        }
+        val label = TextView(this).apply {
+            text = getString(R.string.update_percent, 0)
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        layout.addView(label)
+        layout.addView(bar)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_downloading)
+            .setView(layout)
+            .setCancelable(false)
+            .show()
+        progressDialog = dialog
+
+        updater.downloadAsync(
+            info,
+            onProgress = { percent ->
+                label.text = getString(R.string.update_percent, percent)
+                bar.progress = percent
+            },
+        ) { result ->
+            if (dialog.isShowing) dialog.dismiss()
+            progressDialog = null
+            result.onSuccess { file -> installUpdate(file) }
+                .onFailure { error -> showUpdateError(error.message.orEmpty()) }
+        }
+    }
+
+    private fun installUpdate(file: File) {
+        if (!updater.canInstallPackages()) {
+            pendingInstallFile = file
+            AlertDialog.Builder(this)
+                .setTitle(R.string.update_permission_title)
+                .setMessage(R.string.update_permission_message)
+                .setPositiveButton(R.string.update_permission_open) { _, _ ->
+                    updater.openInstallSettings(this)
+                }
+                .setNegativeButton(R.string.update_later, null)
+                .show()
+            return
+        }
+        updater.install(this, file)
+    }
+
+    private fun showUpdateError(message: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.update_error_title)
+            .setMessage(
+                message.ifBlank { getString(R.string.update_check_failed) },
+            )
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     private fun hideError() {
         errorView.visibility = View.GONE
     }
@@ -888,5 +1018,6 @@ class MainActivity : AppCompatActivity() {
         const val TAP_SLOP_PX = 40f
         const val FULLSCREEN_CONTROLS_ZONE = 0.78f
         const val MIRROR_SWITCH_DEBOUNCE_MS = 1_500L
+        const val UPDATE_CHECK_DELAY_MS = 5_000L
     }
 }

@@ -57,7 +57,7 @@
     ".b-player > div:not([class]){display:none!important}"
   ],
   "remoteRules": {
-    "url": "",
+    "url": "https://raw.githubusercontent.com/Kalesomd/Kino6ka/main/android/app/src/main/assets/rules.json",
     "sha256": ""
   },
   "adBlock": {

@@ -159,6 +159,11 @@
                         android:id="@+id/drawer_about"
                         style="@style/DrawerItem"
                         android:text="@string/menu_about" />
+
+                    <TextView
+                        android:id="@+id/drawer_updates"
+                        style="@style/DrawerItem"
+                        android:text="@string/menu_updates" />
                 </LinearLayout>
             </ScrollView>
 

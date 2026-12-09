@@ -25,8 +25,9 @@
 
 ## Установка
 
-1. Скачайте APK (release) и установите на приставку/магнитолу.
+1. Скачайте APK из [Releases](https://github.com/Kalesomd/Kino6ka/releases) и установите.
 2. При первом запуске откроется главная HDrezka.
+3. Дальше приложение само проверяет обновления (не чаще раза в 6 часов) и предлагает установить новую версию; вручную — меню → «Обновления».
 
 Android Auto (проекция с телефона) не поддерживается — нужен полноценный
 Android на устройстве. Требуется системная экранная клавиатура для поиска/входа.
@@ -91,6 +92,34 @@ Android на устройстве. Требуется системная экр�
 
 Шаг перемотки (10/30/60 с), откат при продолжении (0/3/5/10 с), размер субтитров
 (75–150%), режим зеркал, автозапуск «Продолжить». Вход — `MENU`/`INFO` или меню.
+
+## Обновления и релизы
+
+- Репозиторий: [Kalesomd/Kino6ka](https://github.com/Kalesomd/Kino6ka), публичный.
+- Приложение читает `releases/latest` GitHub API (без токена), сравнивает тег
+  `vX.Y.Z` с версией, скачивает `app-release.apk` и `app-release.apk.sha256`.
+- Проверяются SHA-256, имя пакета, versionCode и подпись APK (должна совпадать
+  с установленной версией). Установка — через системный установщик.
+- Проверка при старте не чаще раза в 6 часов; «Позже» запоминает версию;
+  меню → «Обновления» проверяет принудительно.
+
+**Публикация релиза:**
+
+```bash
+cd android && ./gradlew :app:assembleRelease
+cp app/build/outputs/apk/release/app-release.apk /tmp/
+shasum -a 256 /tmp/app-release.apk > /tmp/app-release.apk.sha256
+gh release create vX.Y.Z --repo Kalesomd/Kino6ka \
+  --title "vX.Y.Z" --notes "..." \
+  /tmp/app-release.apk /tmp/app-release.apk.sha256
+```
+
+- `keystore.properties` (в `android/`, в `.gitignore`) указывает на release-keystore
+  вне репозитория. **Сделайте бэкап ключа и пароля** — без них обновления
+  невозможны, потребуется переустановка.
+- Версия задаётся в `android/app/build.gradle.kts` (`versionCode` = X*10000+Y*100+Z,
+  `versionName` = X.Y.Z).
+- Owner/repo зашиты в `BuildConfig` (`GITHUB_OWNER`, `GITHUB_REPO`), из сети не приходят.
 
 ## Сборка и проверки
 

@@ -33,6 +33,7 @@
 
     <string name="menu_mirror">Зеркало: %1$s</string>
     <string name="menu_about">О приложении</string>
+    <string name="menu_updates">Обновления</string>
     <string name="mirrors_title">Выберите зеркало</string>
     <string name="mirrors_choose">Выбрать зеркало</string>
     <string name="mirror_current">%1$s (текущее)</string>
@@ -46,6 +47,20 @@
     <string name="about_login_yes">выполнен</string>
     <string name="about_login_no">нет</string>
     <string name="about_close">Закрыть</string>
+
+    <string name="update_available_title">Доступно обновление</string>
+    <string name="update_available_message">Версия %1$s (%2$s МБ).\nУстановить сейчас?</string>
+    <string name="update_now">Обновить</string>
+    <string name="update_later">Позже</string>
+    <string name="update_downloading">Загрузка обновления</string>
+    <string name="update_percent">Загружено %1$d%%</string>
+    <string name="update_error_title">Не удалось обновить</string>
+    <string name="update_checking">Проверка обновлений…</string>
+    <string name="update_latest">Установлена последняя версия</string>
+    <string name="update_check_failed">Не удалось проверить обновления</string>
+    <string name="update_permission_title">Разрешите установку</string>
+    <string name="update_permission_message">Чтобы установить обновление, разрешите приложению устанавливать неизвестные приложения.</string>
+    <string name="update_permission_open">Открыть настройки</string>
     <string name="menu_search">Поиск</string>
     <string name="menu_home">Главная</string>
     <string name="menu_settings">Настройки</string>
