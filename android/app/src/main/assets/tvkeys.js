@@ -798,15 +798,28 @@
 
   // Тач-цели: фильтры и второстепенные ссылки увеличиваются до удобного
   // для пальца размера. Включается только после первого касания.
+  function touchScale() {
+    var scale = window.visualViewport ? visualViewport.scale : 1;
+    if (!scale || scale >= 0.9) return 1;
+    return Math.min(1.6, 1 / scale);
+  }
+
   function ensureTouchStyle() {
     if (document.getElementById('__tv_touch_style')) return;
     var style = document.createElement('style');
     style.id = '__tv_touch_style';
-    style.textContent = 'body.tv-touch .b-content__main_filters a{padding:16px 12px!important;display:inline-block!important;}'
+    var k = touchScale();
+    var padV = Math.round(18 * k);
+    var padH = Math.round(12 * k);
+    var submit = Math.round(48 * k);
+    var loginPad = Math.round(8 * k);
+    var control = Math.round(64 * k);
+    style.textContent =
+      'body.tv-touch .b-content__main_filters a{padding:' + padV + 'px ' + padH + 'px!important;display:inline-block!important;}'
       + 'body.tv-touch .b-content__main_filters{height:auto!important;line-height:1.3!important;}'
-      + 'body.tv-touch .b-tophead__login,body.tv-touch .b-tophead__register_page{padding:8px 6px!important;}'
-      + 'body.tv-touch .b-search__submit{min-width:48px!important;height:48px!important;}'
-      + 'body.tv-touch .b-newest_slider .cntrl{width:64px!important;}';
+      + 'body.tv-touch .b-tophead__login,body.tv-touch .b-tophead__register_page{padding:' + loginPad + 'px 6px!important;}'
+      + 'body.tv-touch .b-search__submit{min-width:' + submit + 'px!important;height:' + submit + 'px!important;}'
+      + 'body.tv-touch .b-newest_slider .cntrl{width:' + control + 'px!important;}';
     (document.head || document.documentElement).appendChild(style);
   }
 
