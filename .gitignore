@@ -9,3 +9,5 @@ keystore.properties
 # сборки публикуем через GitHub Releases, а не коммитим
 *.apk
 *.aab
+# локальная страница раздачи APK
+android-tv-app/
