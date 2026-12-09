@@ -489,6 +489,243 @@
     return true;
   }
 
+  /* ---------- Прогресс и «Продолжить» (FR-4) ---------- */
+
+  var RESUME = CONFIG.resume || {};
+  var lastProgressSent = 0;
+  var resumeInProgress = false;
+  var resumeEntry = null;
+
+  function collectProgress() {
+    var video = findVideo();
+    if (!video) return null;
+
+    var post = RESUME.contentId ? document.querySelector(RESUME.contentId) : null;
+    var translator = null;
+    if (RESUME.translator) {
+      translator = document.querySelector(RESUME.translator + '.active') ||
+        document.querySelector(RESUME.translator + '.act');
+    }
+    var episode = RESUME.episode
+      ? document.querySelector(RESUME.episode + '.active')
+      : null;
+
+    var subtitle = '';
+    try {
+      var tracks = video.textTracks || [];
+      for (var i = 0; i < tracks.length; i++) {
+        if (tracks[i].mode === 'showing') {
+          subtitle = (tracks[i].language || '') + '|' + (tracks[i].label || '');
+          break;
+        }
+      }
+    } catch (e) {
+      /* ignore */
+    }
+
+    var titleEl = document.querySelector('.b-post__title');
+    var title = titleEl ? (titleEl.innerText || '').trim() : (document.title || '');
+
+    return {
+      url: location.href,
+      title: title.slice(0, 120),
+      content_id: post ? (post.getAttribute('data-post_id') || '') : '',
+      kind: location.pathname.split('/')[1] || '',
+      season: episode && RESUME.seasonAttr
+        ? (episode.getAttribute(RESUME.seasonAttr) || '')
+        : '',
+      episode: episode && RESUME.episodeAttr
+        ? (episode.getAttribute(RESUME.episodeAttr) || '')
+        : '',
+      translator: translator && RESUME.translatorAttr
+        ? (translator.getAttribute(RESUME.translatorAttr) || '')
+        : '',
+      subtitle: subtitle,
+      time: Math.floor(video.currentTime || 0),
+      duration: Math.floor(video.duration || 0),
+      ended: !!video.ended
+    };
+  }
+
+  function sendProgress(force) {
+    if (resumeInProgress) return;
+    if (!TITLE_PAGE.test(location.pathname)) return;
+    if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
+
+    var now = Date.now();
+    if (!force && now - lastProgressSent < 5000) return;
+
+    var data = collectProgress();
+    if (!data) return;
+    if (!force && data.time < 1) return;
+
+    lastProgressSent = now;
+    data.type = 'progress';
+    try {
+      window.tvHost.postMessage(JSON.stringify(data));
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function findEpisodeItem(entry) {
+    var selector = RESUME.episode;
+    if (!selector || !entry.season || !entry.episode) return null;
+    var seasonAttr = RESUME.seasonAttr || 'data-season_id';
+    var episodeAttr = RESUME.episodeAttr || 'data-episode_id';
+    var items = document.querySelectorAll(selector);
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].getAttribute(seasonAttr) === String(entry.season) &&
+          items[i].getAttribute(episodeAttr) === String(entry.episode)) {
+        return items[i];
+      }
+    }
+    return null;
+  }
+
+  function applySubtitle(entry, video) {
+    if (!entry || !entry.subtitle) return;
+    var parts = String(entry.subtitle).split('|');
+    var language = parts[0] || '';
+    var label = parts[1] || '';
+    if (!language && !label) return;
+
+    var attempts = 0;
+    function tryTrack() {
+      var current = video && video.textTracks && video.textTracks.length
+        ? video
+        : findVideo();
+      var tracks = (current && current.textTracks) || [];
+      for (var i = 0; i < tracks.length; i++) {
+        var track = tracks[i];
+        if ((track.language || '') === language && (track.label || '') === label) {
+          try { track.mode = 'showing'; } catch (e) { /* ignore */ }
+          return;
+        }
+      }
+      if (++attempts <= 3) window.setTimeout(tryTrack, 600);
+    }
+    tryTrack();
+  }
+
+  function tvResume(entry, rewindSeconds) {
+    if (!entry || !entry.url) return false;
+    if (!TITLE_PAGE.test(location.pathname)) return false;
+
+    resumeEntry = entry;
+    resumeInProgress = true;
+    var startedAt = Date.now();
+    var target = Math.max(0, (Number(entry.time) || 0) - (Number(rewindSeconds) || 0));
+    var step = 0;
+
+    function applyTime(video) {
+      try {
+        video.currentTime = target;
+        playerApi('seek', target);
+        playPlayer();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+
+    function finish() {
+      resumeInProgress = false;
+      lastProgressSent = 0;
+      sendProgress(true);
+    }
+
+    // Сайт может перезагрузить поток и сбросить позицию после старта.
+    // Держим target ~10 секунд, пока позиция не стабилизируется.
+    function startStabilization() {
+      var until = Date.now() + 10000;
+      var stable = 0;
+
+      function stabilize() {
+        var current = findVideo();
+        if (current) {
+          if (Math.abs(current.currentTime - target) > 8) {
+            applyTime(current);
+            stable = 0;
+          } else {
+            stable++;
+            if (current.paused && stable >= 2) playPlayer();
+          }
+        }
+
+        if (Date.now() < until) {
+          window.setTimeout(stabilize, 700);
+        } else {
+          finish();
+        }
+      }
+
+      stabilize();
+    }
+
+    function tick() {
+      if (!resumeInProgress) return;
+      if (Date.now() - startedAt > 20000) {
+        finish();
+        return;
+      }
+
+      if (step === 0) {
+        var translator = null;
+        if (RESUME.translator && entry.translator) {
+          translator = document.querySelector(
+            RESUME.translator + '[' + (RESUME.translatorAttr || 'data-translator_id') +
+            '="' + entry.translator + '"]'
+          );
+        }
+        if (translator && !translator.classList.contains('active') &&
+            !translator.classList.contains('act')) {
+          try { translator.click(); } catch (e) { /* ignore */ }
+          step = 1;
+          window.setTimeout(tick, 1400);
+          return;
+        }
+        step = 1;
+        tick();
+        return;
+      }
+
+      if (step === 1) {
+        var episode = findEpisodeItem(entry);
+        if (episode && !episode.classList.contains('active')) {
+          try { episode.click(); } catch (e) { /* ignore */ }
+          step = 2;
+          window.setTimeout(tick, 1600);
+          return;
+        }
+        step = 2;
+        tick();
+        return;
+      }
+
+      if (step === 2) {
+        var video = findVideo();
+        if (video && video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) {
+          applyTime(video);
+          step = 3;
+          window.setTimeout(tick, 700);
+          return;
+        }
+        window.setTimeout(tick, 300);
+        return;
+      }
+
+      var current = findVideo();
+      if (current && Math.abs(current.currentTime - target) > 5 && !current.seeking) {
+        applyTime(current);
+      }
+      applySubtitle(entry, current);
+      startStabilization();
+    }
+
+    tick();
+    return true;
+  }
+
   function enhancePlayer() {
     var player = playerElement();
     if (!player) return;
@@ -807,6 +1044,12 @@
   document.addEventListener('pause', postPlaybackState, true);
   document.addEventListener('ended', postPlaybackState, true);
 
+  document.addEventListener('timeupdate', function () { sendProgress(false); }, true);
+  document.addEventListener('pause', function () { sendProgress(true); }, true);
+  document.addEventListener('ended', function () { sendProgress(true); }, true);
+  window.addEventListener('pagehide', function () { sendProgress(true); }, true);
+  window.addEventListener('beforeunload', function () { sendProgress(true); });
+
   document.addEventListener('fullscreenchange', function () {
     if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
     try {
@@ -928,6 +1171,8 @@
   window.__tvMedia = media;
   window.__tvApplySettings = applySettings;
   window.__tvFocusSearch = focusSearch;
+  window.__tvResume = tvResume;
+  window.__tvSendProgress = sendProgress;
 
   ensureFocusStyle();
   ensureTouchStyle();

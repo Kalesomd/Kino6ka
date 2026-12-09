@@ -16,6 +16,7 @@ class WebBridge(
     private val onPlaybackChanged: (Boolean) -> Unit,
     private val onFullscreenToggle: () -> Unit,
     private val onFullscreenState: (Boolean) -> Unit,
+    private val onProgress: (JSONObject) -> Unit,
 ) {
     private val allowedOrigins = origins
 
@@ -46,6 +47,7 @@ class WebBridge(
                 val fullscreen = json.optBoolean("fullscreen", false)
                 webView.post { onFullscreenState(fullscreen) }
             }
+            "progress" -> webView.post { onProgress(json) }
         }
     }
 

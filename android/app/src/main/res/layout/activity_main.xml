@@ -100,6 +100,11 @@
                 android:textSize="13sp" />
 
             <TextView
+                android:id="@+id/drawer_resume"
+                style="@style/DrawerItem"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/drawer_search"
                 style="@style/DrawerItem"
                 android:text="@string/menu_search" />

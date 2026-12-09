@@ -18,6 +18,16 @@ data class AdBlockRule(
     val playerStrategy: String,
 )
 
+data class ResumeRule(
+    val contentIdSelector: String?,
+    val translatorSelector: String?,
+    val episodeSelector: String?,
+    val videoSelector: String?,
+    val seasonAttribute: String?,
+    val episodeAttribute: String?,
+    val translatorAttribute: String?,
+)
+
 /**
  * Настройки приложения из assets/rules.json.
  * Этапы 1–4: startUrl/mirrors/allowedHosts, pages (keep/focus), adBlock.
@@ -31,6 +41,7 @@ class Rules private constructor(
     val keepAlways: List<String>,
     val css: List<String>,
     val adBlock: AdBlockRule,
+    val resume: ResumeRule?,
 ) {
     companion object {
         private const val TAG = "Rules"
@@ -67,6 +78,7 @@ class Rules private constructor(
                 keepAlways = root.optJSONArray("keepAlways").toStringList(),
                 css = root.optJSONArray("css").toStringList(),
                 adBlock = parseAdBlock(root.optJSONObject("adBlock")),
+                resume = parseResume(root.optJSONObject("resume")),
             )
         }
 
@@ -90,6 +102,27 @@ class Rules private constructor(
                 )
             }
             return result
+        }
+
+        private fun parseResume(resume: JSONObject?): ResumeRule? {
+            if (resume == null) return null
+            val selectors = resume.optJSONObject("selectors")
+            val extras = resume.optJSONObject("extras")
+            val contentIdFrom = resume.optString("contentIdFrom")
+            val contentIdSelector = contentIdFrom
+                .takeIf { it.startsWith("dom:") }
+                ?.removePrefix("dom:")
+                ?.takeIf { it.isNotEmpty() }
+
+            return ResumeRule(
+                contentIdSelector = contentIdSelector,
+                translatorSelector = selectors?.optString("translator")?.takeIf { it.isNotEmpty() },
+                episodeSelector = selectors?.optString("episode")?.takeIf { it.isNotEmpty() },
+                videoSelector = selectors?.optString("video")?.takeIf { it.isNotEmpty() },
+                seasonAttribute = extras?.optString("season")?.takeIf { it.isNotEmpty() },
+                episodeAttribute = extras?.optString("episode")?.takeIf { it.isNotEmpty() },
+                translatorAttribute = extras?.optString("translator")?.takeIf { it.isNotEmpty() },
+            )
         }
 
         private fun parseAdBlock(adBlock: JSONObject?): AdBlockRule {

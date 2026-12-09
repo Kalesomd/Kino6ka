@@ -27,11 +27,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var rules: Rules
     private lateinit var settings: SettingsStore
+    private lateinit var resumeStore: ResumeStore
+    private lateinit var playbackTracker: PlaybackTracker
     private lateinit var webView: WebView
     private lateinit var errorView: View
     private lateinit var fullscreenContainer: FrameLayout
@@ -44,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerScrim: View
     private lateinit var drawerPanel: View
     private lateinit var drawerSearch: TextView
+    private lateinit var drawerResume: TextView
 
     private var documentStartFilter = false
     private var drawerOpen = false
@@ -56,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var pageFullscreen = false
     private var swallowFullscreenTap = false
     private var fullscreenGestureActive = false
+    private var pendingResume: ResumeEntry? = null
     private val drawerItems = mutableListOf<View>()
     private var drawerIndex = 0
 
@@ -87,6 +92,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         rules = Rules.load(this)
         settings = SettingsStore(this)
+        resumeStore = ResumeStore(this)
+        playbackTracker = PlaybackTracker(resumeStore)
 
         setContentView(R.layout.activity_main)
         enableEdgeToEdge()
@@ -101,7 +108,9 @@ class MainActivity : AppCompatActivity() {
         drawerScrim = findViewById(R.id.drawer_scrim)
         drawerPanel = findViewById(R.id.drawer_panel)
         drawerSearch = findViewById(R.id.drawer_search)
+        drawerResume = findViewById(R.id.drawer_resume)
         setupDrawer()
+        updateResumeItem()
 
         keyMapper = TvKeyMapper(webView, settings) { showKeyboard() }
         val adBlocker = AdBlocker(rules.adBlock)
@@ -114,6 +123,7 @@ class MainActivity : AppCompatActivity() {
             onPlaybackChanged = { playing -> onPlaybackChanged(playing) },
             onFullscreenToggle = { toggleFullscreenFromPage() },
             onFullscreenState = { fullscreen -> pageFullscreen = fullscreen },
+            onProgress = { progress -> playbackTracker.onProgress(progress) },
         )
         webBridge.install()
 
@@ -135,6 +145,8 @@ class MainActivity : AppCompatActivity() {
             if (!documentStartFilter) uiFilter.inject(webView)
             webView.evaluateJavascript(tvKeysJs, null)
             applyJsSettings()
+            applyPendingResume(url)
+            updateResumeItem()
         }
         configurator.configure()
 
@@ -157,7 +169,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (savedInstanceState == null) {
-            webView.loadUrl(rules.startUrl)
+            val resume = resumeStore.latest()
+            if (resume != null && settings.autoplayResume) {
+                pendingResume = resume
+                webView.loadUrl(resume.url)
+            } else {
+                webView.loadUrl(rules.startUrl)
+                if (resume != null) showResumePrompt(resume)
+            }
         } else {
             webView.restoreState(savedInstanceState)
         }
@@ -342,6 +361,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        webView.evaluateJavascript("window.__tvSendProgress&&window.__tvSendProgress(true);", null)
         webView.onPause()
         super.onPause()
     }
@@ -378,8 +398,15 @@ class MainActivity : AppCompatActivity() {
         val back = findViewById<View>(R.id.drawer_back)
         val exit = findViewById<View>(R.id.drawer_exit)
         drawerItems.clear()
-        drawerItems.addAll(listOf(search, home, settingsItem, refresh, back, exit))
+        drawerItems.addAll(
+            listOf(drawerResume, search, home, settingsItem, refresh, back, exit),
+        )
 
+        drawerResume.setOnClickListener {
+            val entry = resumeStore.latest() ?: return@setOnClickListener
+            closeDrawer()
+            startResume(entry)
+        }
         search.setOnClickListener {
             closeDrawer()
             focusSearch()
@@ -426,14 +453,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateMenuButton()
-        drawerIndex = 0
-        drawerSearch.post { drawerItems.getOrNull(0)?.requestFocus() }
+        updateResumeItem()
+        drawerIndex = drawerItems.indexOfFirst { it.isVisible }.coerceAtLeast(0)
+        drawerSearch.post { drawerItems.getOrNull(drawerIndex)?.requestFocus() }
     }
 
     private fun moveDrawerFocus(delta: Int) {
         if (drawerItems.isEmpty()) return
-        drawerIndex = (drawerIndex + delta).coerceIn(0, drawerItems.lastIndex)
-        drawerItems[drawerIndex].requestFocus()
+        var index = drawerIndex
+        repeat(drawerItems.size) {
+            index = (index + delta).coerceIn(0, drawerItems.lastIndex)
+            if (drawerItems[index].isVisible) {
+                drawerIndex = index
+                drawerItems[index].requestFocus()
+                return
+            }
+        }
     }
 
     private fun closeDrawer() {
@@ -478,8 +513,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resetMenuForPage() {
-        menuHandler.removeCallbacks(hideMenuRunnable)
+    /* ---------- Продолжить просмотр (FR-4) ---------- */
+
+    private fun updateResumeItem() {
+        val entry = resumeStore.latest()
+        if (entry == null) {
+            drawerResume.isVisible = false
+            return
+        }
+        drawerResume.isVisible = true
+        val title = entry.title.ifBlank { getString(R.string.app_name) }.take(48)
+        drawerResume.text = getString(
+            R.string.menu_resume,
+            "$title · ${formatTime(entry.time)}",
+        )
+    }
+
+    private fun showResumePrompt(entry: ResumeEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.resume_title)
+            .setMessage(
+                getString(
+                    R.string.resume_message,
+                    entry.title.ifBlank { getString(R.string.app_name) },
+                    formatTime(entry.time),
+                ),
+            )
+            .setPositiveButton(R.string.resume_continue) { _, _ -> startResume(entry) }
+            .setNegativeButton(R.string.resume_later, null)
+            .show()
+    }
+
+    private fun startResume(entry: ResumeEntry) {
+        pendingResume = entry
+        webView.loadUrl(entry.url)
+    }
+
+    private fun applyPendingResume(url: String) {
+        val entry = pendingResume ?: return
+        if (!samePage(url, entry.url)) return
+        pendingResume = null
+        webView.evaluateJavascript(
+            "window.__tvResume && window.__tvResume(${entry.toJson()}, ${settings.resumeRewindSeconds});",
+            null,
+        )
+    }
+
+    private fun samePage(first: String, second: String): Boolean {
+        val a = Uri.parse(first)
+        val b = Uri.parse(second)
+        return a.host.equals(b.host, ignoreCase = true) &&
+            a.path.orEmpty().trimEnd('/') == b.path.orEmpty().trimEnd('/')
+    }
+
+    private fun formatTime(seconds: Int): String {
+        val safe = seconds.coerceAtLeast(0)
+        val hours = safe / 3600
+        val minutes = (safe % 3600) / 60
+        val secs = safe % 60
+        return if (hours > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, secs)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, secs)
+        }
+    }
+
+    private fun resetMenuForPage() {        menuHandler.removeCallbacks(hideMenuRunnable)
         menuHandler.removeCallbacks(showMenuOnPauseRunnable)
         menuHandler.removeCallbacks(fullscreenSingleTapRunnable)
         lastFullscreenTapAt = 0
@@ -583,11 +682,27 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun jsSettings(): String = JSONObject()
-        .put("seekStep", settings.seekStepSeconds)
-        .put("subtitleScale", settings.subtitleScale)
-        .put("titleFocus", rules.pages["title"]?.focus ?: DEFAULT_TITLE_FOCUS)
-        .toString()
+    private fun jsSettings(): String {
+        val root = JSONObject()
+            .put("seekStep", settings.seekStepSeconds)
+            .put("subtitleScale", settings.subtitleScale)
+            .put("titleFocus", rules.pages["title"]?.focus ?: DEFAULT_TITLE_FOCUS)
+
+        rules.resume?.let { resume ->
+            root.put(
+                "resume",
+                JSONObject()
+                    .put("contentId", resume.contentIdSelector.orEmpty())
+                    .put("translator", resume.translatorSelector.orEmpty())
+                    .put("episode", resume.episodeSelector.orEmpty())
+                    .put("video", resume.videoSelector.orEmpty())
+                    .put("seasonAttr", resume.seasonAttribute.orEmpty())
+                    .put("episodeAttr", resume.episodeAttribute.orEmpty())
+                    .put("translatorAttr", resume.translatorAttribute.orEmpty()),
+            )
+        }
+        return root.toString()
+    }
 
     private fun showKeyboard() {
         webView.requestFocus()

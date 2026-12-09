@@ -25,6 +25,11 @@
 
     <string name="menu_open">Меню</string>
     <string name="menu_close">Закрыть меню</string>
+    <string name="menu_resume">Продолжить: %1$s</string>
+    <string name="resume_title">Продолжить просмотр?</string>
+    <string name="resume_message">«%1$s»\nОстановились на %2$s</string>
+    <string name="resume_continue">Продолжить</string>
+    <string name="resume_later">Позже</string>
     <string name="menu_search">Поиск</string>
     <string name="menu_home">Главная</string>
     <string name="menu_settings">Настройки</string>
