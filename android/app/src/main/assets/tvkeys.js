@@ -997,13 +997,16 @@
     style.id = '__tv_focus_style';
     style.textContent = 'html body.tv-dpad :focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
       + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
-      // Карусель: вместо рамки вокруг текста — одна оранжевая полоса
-      // под постером (внизу cover-блока карточки).
+      // Карусель: вместо рамки вокруг текста — оранжевые полосы
+      // сверху и снизу постера (cover-блок карточки).
       + 'html body.tv-dpad .b-newest_slider .b-content__inline_item{position:relative!important;}'
       + 'html body.tv-dpad .b-newest_slider .b-content__inline_item-cover{position:relative!important;}'
       + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus,'
       + 'html body.tv-dpad .b-newest_slider .b-content__inline_item :focus{outline:none!important;}'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}';
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::before,'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::before{top:0;}'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::after{bottom:0;}';
     (document.head || document.documentElement).appendChild(style);
   }
 
