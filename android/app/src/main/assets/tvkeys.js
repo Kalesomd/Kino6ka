@@ -484,6 +484,7 @@
     markVolumeControls(player, playerRect);
     markTimeElements(player, playerRect);
     updateTimeBadge();
+    updateCenterPlay();
   }
 
   function markFullscreenControl(player, playerRect) {
@@ -608,6 +609,8 @@
     return badge;
   }
 
+  var lastTimeMark = 0;
+
   function updateTimeBadge() {
     var badge = ensureTimeBadge();
     if (!badge) return;
@@ -618,6 +621,77 @@
     }
     badge.textContent = formatClock(video.currentTime) + ' / ' + formatClock(video.duration);
     badge.style.display = 'block';
+    // Периодически обновляем пометки: PlayerJS перерисовывает время,
+    // а на тач-устройствах enhance вызывается реже.
+    if (Date.now() - lastTimeMark > 1500) {
+      lastTimeMark = Date.now();
+      var player = playerElement();
+      if (player) markTimeElements(player, player.getBoundingClientRect());
+    }
+  }
+
+  // Большая центральная кнопка «play» с тёмной подложкой — одинаково
+  // на всех разрешениях и без смещения, как у синего оверлея PlayerJS.
+  function ensureCenterPlay() {
+    var host = timeBadgeHost();
+    if (!host) return null;
+    var el = document.getElementById('tv-center-play');
+    if (el && el.parentElement === host) return el;
+    if (el && el.parentElement) el.parentElement.removeChild(el);
+    el = document.createElement('div');
+    el.id = 'tv-center-play';
+    el.className = 'tv-show';
+    el.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);' +
+      'width:72px;height:72px;border-radius:50%;background:rgba(0,0,0,.62);' +
+      'box-shadow:0 0 0 2px rgba(255,255,255,.12) inset;' +
+      'z-index:2147482000;pointer-events:none;display:none;';
+    el.innerHTML = '<div style="position:absolute;left:50%;top:50%;' +
+      'transform:translate(-36%,-50%);width:0;height:0;' +
+      'border-top:12px solid transparent;border-bottom:12px solid transparent;' +
+      'border-left:20px solid #fff;"></div>';
+    host.appendChild(el);
+    return el;
+  }
+
+  function markCenterPlayButton(player) {
+    var playerRect = player.getBoundingClientRect();
+    var cx = playerRect.left + playerRect.width / 2;
+    var cy = playerRect.top + playerRect.height / 2;
+    var nodes = player.getElementsByTagName('*');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-center-play')) continue;
+      if (el.tagName === 'VIDEO' || el.tagName === 'SVG') continue;
+      if ((el.innerText || '').trim()) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.width > 140) continue;
+      if (rect.height < 24 || rect.height > 110) continue;
+      var state = '';
+      try { state = window.getComputedStyle(el).backgroundColor; } catch (e) { continue; }
+      // PlayerJS красит кнопку в фирменный голубой, иногда с прозрачностью.
+      if (state.indexOf('29, 174, 236') === -1) continue;
+      var ecx = rect.left + rect.width / 2;
+      var ecy = rect.top + rect.height / 2;
+      if (Math.abs(ecx - cx) > 120 || Math.abs(ecy - cy) > 100) continue;
+      el.setAttribute('data-tv-center-play', '1');
+    }
+  }
+
+  function updateCenterPlay() {
+    var el = ensureCenterPlay();
+    if (!el) return;
+    var video = findVideo();
+    var paused = !video || video.paused;
+    // На старте и в конце PlayerJS показывает свою большую кнопку-постер;
+    // наш кружок нужен только на паузе в середине фильма.
+    var show = paused && video && video.currentTime > 0.5 &&
+      (!isFinite(video.duration) || video.currentTime < video.duration - 1);
+    el.style.display = show ? 'block' : 'none';
+    var player = playerElement();
+    if (player) {
+      markTimeElements(player, player.getBoundingClientRect());
+      if (show) markCenterPlayButton(player);
+    }
   }
 
   var osdTimer = 0;
@@ -829,7 +903,9 @@
       enhancePlayerControls();
       var gear = document.querySelector('[data-tv-gear]');
       if (!gear) return;
+      window.__tvGearClickSkip = true;
       clickPlayerControl(gear);
+      window.__tvGearClickSkip = false;
 
       window.setTimeout(function () {
         var rows = document.querySelectorAll('#player [data-tv-control]');
@@ -1232,6 +1308,7 @@
     if (!player) return;
     if (!player.hasAttribute('tabindex')) player.setAttribute('tabindex', '0');
     player.setAttribute('data-tv-player', '1');
+    updateCenterPlay();
   }
 
   function clickPlayerControl(el) {
@@ -1313,16 +1390,17 @@
       + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
       // Время PlayerJS накладывается само на себя — показываем своё.
       + 'html body #player [data-tv-time]{display:none!important;}'
-      // Карусель: вместо рамки вокруг текста — оранжевые полосы
-      // сверху и снизу постера (cover-блок карточки).
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item{position:relative!important;}'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item-cover{position:relative!important;}'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus,'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item :focus{outline:none!important;}'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::before,'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::before{top:0;}'
-      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::after{bottom:0;}';
+      + 'html body #player [data-tv-center-play]{display:none!important;}'
+      // Карточки видео (карусель и списки): вместо рамки вокруг текста —
+      // оранжевые полосы сверху и снизу постера.
+      + 'html body.tv-dpad .b-content__inline_item{position:relative!important;}'
+      + 'html body.tv-dpad .b-content__inline_item-cover{position:relative!important;}'
+      + 'html body.tv-dpad .b-content__inline_item:focus,'
+      + 'html body.tv-dpad .b-content__inline_item :focus{outline:none!important;}'
+      + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::before,'
+      + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}'
+      + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::before{top:0;}'
+      + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{bottom:0;}';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -1586,6 +1664,9 @@
   document.addEventListener('play', postPlaybackState, true);
   document.addEventListener('pause', postPlaybackState, true);
   document.addEventListener('ended', postPlaybackState, true);
+  document.addEventListener('play', updateCenterPlay, true);
+  document.addEventListener('pause', updateCenterPlay, true);
+  document.addEventListener('ended', updateCenterPlay, true);
 
   document.addEventListener('timeupdate', function () {
     sendProgress(false);
@@ -1631,12 +1712,30 @@
     return y <= rect.top + rect.height * 0.78;
   }
 
+  // Текст внутри плеера — это меню/подписи PlayerJS, а не поверхность видео.
+  function isPlayerMenuTarget(target, player) {
+    var el = target;
+    while (el && el !== player) {
+      var text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (text && text.length <= 40) {
+        var rect = el.getBoundingClientRect();
+        if (rect.width >= 20 && rect.height >= 10 &&
+            rect.width <= 320 && rect.height <= 140) {
+          return true;
+        }
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
   function onVideoTouchStart(event) {
     videoTapStart = null;
     var player = playerElement();
     if (!player || !event.touches || event.touches.length !== 1) return;
     var target = event.target;
     if (target && target.closest && target.closest('[data-tv-control]')) return;
+    if (target && isPlayerMenuTarget(target, player)) return;
 
     var touch = event.touches[0];
     if (!isVideoTouchArea(touch.clientX, touch.clientY)) return;
@@ -1701,8 +1800,37 @@
     }
   }
 
+  // Касание в плеере: сразу размечаем кнопки (шестерёнку нужно поймать
+  // до click и до жеста паузы), затем ещё раз — для появившегося меню.
+  document.addEventListener('touchstart', function (event) {
+    var player = playerElement();
+    if (!player || !player.contains(event.target)) return;
+    enhancePlayerControls();
+    updateCenterPlay();
+    window.setTimeout(function () {
+      enhancePlayerControls();
+      updateCenterPlay();
+    }, 180);
+  }, true);
+
   document.addEventListener('touchstart', onVideoTouchStart, true);
   document.addEventListener('touchend', onVideoTouchEnd, true);
+
+  // Тап по шестерёнке на тач-экране тоже открывает нативное меню:
+  // выпадающее меню PlayerJS на 800×454 обрезается и не нажимается.
+  var lastTouchAt = 0;
+  document.addEventListener('touchstart', function () {
+    lastTouchAt = Date.now();
+  }, true);
+  document.addEventListener('click', function (event) {
+    if (window.__tvGearClickSkip) return;
+    if (Date.now() - lastTouchAt > 800) return;
+    var target = event.target;
+    if (!target || !target.closest || !target.closest('[data-tv-gear]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    postHostMessage({ type: 'playerMenu' });
+  }, true);
 
   document.addEventListener('click', function (event) {
     var target = event.target;

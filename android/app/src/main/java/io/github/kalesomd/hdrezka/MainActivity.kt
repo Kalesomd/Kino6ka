@@ -66,6 +66,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerPlayer: TextView
     private lateinit var drawerAbout: TextView
     private lateinit var drawerUpdates: TextView
+    private lateinit var drawerMainPanel: View
+    private lateinit var drawerSettingsPanel: View
+    private lateinit var drawerSetSeek: TextView
+    private lateinit var drawerSetRewind: TextView
+    private lateinit var drawerSetSubtitles: TextView
+    private lateinit var drawerSetMirror: TextView
+    private lateinit var drawerSetAutoplay: TextView
+    private lateinit var drawerSetBack: TextView
+    private var settingsOpen = false
 
     private var documentStartFilter = false
     private var drawerOpen = false
@@ -90,6 +99,8 @@ class MainActivity : AppCompatActivity() {
         packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
     private val drawerItems = mutableListOf<View>()
+    private val mainDrawerItems = mutableListOf<View>()
+    private val settingsDrawerItems = mutableListOf<View>()
     private var drawerIndex = 0
 
     private val menuHandler = Handler(Looper.getMainLooper())
@@ -109,7 +120,6 @@ class MainActivity : AppCompatActivity() {
     private var pageHadError = false
     private var retryResetPending = false
     private var lastBackPressAt = 0L
-    private var settingsDialog: AlertDialog? = null
 
     private val tvKeysJs: String by lazy {
         val source = assets.open(TV_KEYS_ASSET).bufferedReader().use { it.readText() }
@@ -245,11 +255,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (errorView.isVisible) return super.dispatchKeyEvent(event)
-        // Диалог настроек — отдельное окно, его кнопки обрабатывает он сам.
-        if (settingsDialog?.isShowing == true) return super.dispatchKeyEvent(event)
         // В открытом меню фокус ходит по пунктам детерминированно.
         if (drawerOpen) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && settingsOpen) {
+                    showMainSection()
+                    return true
+                }
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         moveDrawerFocus(1)
@@ -299,7 +311,11 @@ class MainActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_INFO,
                 KeyEvent.KEYCODE_SETTINGS,
                 -> {
-                    showSettings()
+                    if (drawerOpen) {
+                        showSettingsSection()
+                    } else {
+                        openDrawer(startInSettings = true)
+                    }
                     return true
                 }
             }
@@ -507,13 +523,31 @@ class MainActivity : AppCompatActivity() {
         val about = findViewById<View>(R.id.drawer_about)
         val updates = findViewById<View>(R.id.drawer_updates)
         val exit = findViewById<View>(R.id.drawer_exit)
-        drawerItems.clear()
-        drawerItems.addAll(
+        drawerMainPanel = findViewById(R.id.drawer_main_panel)
+        drawerSettingsPanel = findViewById(R.id.drawer_settings_panel)
+        drawerSetSeek = findViewById(R.id.drawer_set_seek)
+        drawerSetRewind = findViewById(R.id.drawer_set_rewind)
+        drawerSetSubtitles = findViewById(R.id.drawer_set_subtitles)
+        drawerSetMirror = findViewById(R.id.drawer_set_mirror)
+        drawerSetAutoplay = findViewById(R.id.drawer_set_autoplay)
+        drawerSetBack = findViewById(R.id.drawer_set_back)
+
+        mainDrawerItems.clear()
+        mainDrawerItems.addAll(
             listOf(
                 drawerResume, search, home, settingsItem, mirrorItem, playerItem,
                 refresh, back, about, updates, exit,
             ),
         )
+        settingsDrawerItems.clear()
+        settingsDrawerItems.addAll(
+            listOf(
+                drawerSetSeek, drawerSetRewind, drawerSetSubtitles,
+                drawerSetMirror, drawerSetAutoplay, drawerSetBack,
+            ),
+        )
+        drawerItems.clear()
+        drawerItems.addAll(mainDrawerItems)
 
         drawerResume.setOnClickListener {
             val entry = resumeStore.latest() ?: return@setOnClickListener
@@ -529,9 +563,14 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl(rules.startUrl)
         }
         settingsItem.setOnClickListener {
-            closeDrawer()
-            showSettings()
+            showSettingsSection()
         }
+        drawerSetSeek.setOnClickListener { cycleSetting(SETTING_SEEK) }
+        drawerSetRewind.setOnClickListener { cycleSetting(SETTING_REWIND) }
+        drawerSetSubtitles.setOnClickListener { cycleSetting(SETTING_SUBTITLES) }
+        drawerSetMirror.setOnClickListener { cycleSetting(SETTING_MIRROR) }
+        drawerSetAutoplay.setOnClickListener { cycleSetting(SETTING_AUTOPLAY) }
+        drawerSetBack.setOnClickListener { showMainSection() }
         mirrorItem.setOnClickListener {
             closeDrawer()
             showMirrorDialog(webView.url)
@@ -562,7 +601,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openDrawer() {
+    private fun openDrawer(startInSettings: Boolean = false) {
         if (drawerOpen) return
         drawerOpen = true
         menuButton.setImageResource(R.drawable.ic_close)
@@ -584,8 +623,90 @@ class MainActivity : AppCompatActivity() {
         updateMenuButton()
         updateResumeItem()
         updateDrawerLabels()
-        drawerIndex = drawerItems.indexOfFirst { it.isVisible }.coerceAtLeast(0)
+        prepareDrawer(startInSettings)
         drawerSearch.post { drawerItems.getOrNull(drawerIndex)?.requestFocus() }
+    }
+
+    private fun prepareDrawer(settingsMode: Boolean) {
+        settingsOpen = settingsMode
+        drawerMainPanel.visibility = if (settingsMode) View.GONE else View.VISIBLE
+        drawerSettingsPanel.visibility = if (settingsMode) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.drawer_exit).isVisible = !settingsMode
+        drawerItems.clear()
+        drawerItems.addAll(if (settingsMode) settingsDrawerItems else mainDrawerItems)
+        if (settingsMode) updateSettingsRows()
+        drawerIndex = drawerItems.indexOfFirst { it.isVisible }.coerceAtLeast(0)
+    }
+
+    private fun showSettingsSection() {
+        if (!drawerOpen) return
+        prepareDrawer(true)
+        drawerItems.getOrNull(drawerIndex)?.requestFocus()
+    }
+
+    private fun showMainSection() {
+        if (!drawerOpen) return
+        prepareDrawer(false)
+        val settingsIndex = drawerItems.indexOfFirst { it.id == R.id.drawer_settings }
+        if (settingsIndex >= 0) drawerIndex = settingsIndex
+        drawerItems.getOrNull(drawerIndex)?.requestFocus()
+    }
+
+    private fun updateSettingsRows() {
+        if (!::drawerSetSeek.isInitialized) return
+        drawerSetSeek.text = getString(R.string.settings_seek_step, settings.seekStepSeconds)
+        drawerSetRewind.text =
+            getString(R.string.settings_resume_rewind, settings.resumeRewindSeconds)
+        drawerSetSubtitles.text =
+            getString(R.string.settings_subtitle_scale, settings.subtitleScale)
+        drawerSetMirror.text = getString(
+            R.string.settings_mirror_mode,
+            getString(
+                if (settings.mirrorMode == SettingsStore.MIRROR_AUTO_STARTUP) {
+                    R.string.settings_mirror_auto
+                } else {
+                    R.string.settings_mirror_ask
+                },
+            ),
+        )
+        drawerSetAutoplay.text = getString(
+            R.string.settings_autoplay,
+            getString(if (settings.autoplayResume) R.string.settings_on else R.string.settings_off),
+        )
+    }
+
+    private fun cycleSetting(which: Int) {
+        when (which) {
+            SETTING_SEEK -> {
+                val index = SettingsStore.SEEK_STEPS.indexOf(settings.seekStepSeconds)
+                    .coerceAtLeast(0)
+                settings.seekStepSeconds =
+                    SettingsStore.SEEK_STEPS[(index + 1) % SettingsStore.SEEK_STEPS.size]
+            }
+            SETTING_REWIND -> {
+                val index = SettingsStore.REWIND_STEPS.indexOf(settings.resumeRewindSeconds)
+                    .coerceAtLeast(0)
+                settings.resumeRewindSeconds =
+                    SettingsStore.REWIND_STEPS[(index + 1) % SettingsStore.REWIND_STEPS.size]
+            }
+            SETTING_SUBTITLES -> {
+                val index = SettingsStore.SUBTITLE_SCALES.indexOf(settings.subtitleScale)
+                    .coerceAtLeast(0)
+                settings.subtitleScale =
+                    SettingsStore.SUBTITLE_SCALES[(index + 1) % SettingsStore.SUBTITLE_SCALES.size]
+            }
+            SETTING_MIRROR -> {
+                settings.mirrorMode =
+                    if (settings.mirrorMode == SettingsStore.MIRROR_AUTO_STARTUP) {
+                        SettingsStore.MIRROR_ASK
+                    } else {
+                        SettingsStore.MIRROR_AUTO_STARTUP
+                    }
+            }
+            SETTING_AUTOPLAY -> settings.autoplayResume = !settings.autoplayResume
+        }
+        applyJsSettings()
+        updateSettingsRows()
     }
 
     private fun moveDrawerFocus(delta: Int) {
@@ -604,6 +725,7 @@ class MainActivity : AppCompatActivity() {
     private fun closeDrawer() {
         if (!drawerOpen) return
         drawerOpen = false
+        settingsOpen = false
         menuButton.setImageResource(R.drawable.ic_menu)
         menuButton.contentDescription = getString(R.string.menu_open)
         drawerPanel.animate()
@@ -953,6 +1075,7 @@ class MainActivity : AppCompatActivity() {
             ?: rules.allowedHosts.firstOrNull().orEmpty()
         drawerMirror.text = getString(R.string.menu_mirror, host)
         drawerPlayer.isVisible = isTitlePage()
+        updateSettingsRows()
     }
 
     private fun isTitlePage(): Boolean {
@@ -1293,16 +1416,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSettings() {
-        if (settingsDialog?.isShowing == true) return
-        settingsDialog = SettingsDialog.show(
-            activity = this,
-            settings = settings,
-            onChange = { applyJsSettings() },
-            onCreated = { settingsDialog = it },
-        )
-    }
-
     private fun applyJsSettings() {
         webView.evaluateJavascript(
             "if(window.__tvApplySettings)window.__tvApplySettings(${jsSettings()});",
@@ -1361,5 +1474,10 @@ class MainActivity : AppCompatActivity() {
         const val FULLSCREEN_CONTROLS_ZONE = 0.78f
         const val MIRROR_SWITCH_DEBOUNCE_MS = 1_500L
         const val UPDATE_CHECK_DELAY_MS = 5_000L
+        const val SETTING_SEEK = 0
+        const val SETTING_REWIND = 1
+        const val SETTING_SUBTITLES = 2
+        const val SETTING_MIRROR = 3
+        const val SETTING_AUTOPLAY = 4
     }
 }
