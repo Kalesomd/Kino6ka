@@ -33,8 +33,12 @@
 
     <string name="menu_mirror">Зеркало: %1$s</string>
     <string name="menu_about">О приложении</string>
-    <string name="menu_updates">Обновления</string>
+    <string name="menu_updates">Проверить обновления</string>
     <string name="menu_player">Плеер</string>
+    <string name="search_hint">Название фильма или сериала</string>
+    <string name="search_action">Найти</string>
+    <string name="player_seek_title">Перемотка</string>
+    <string name="player_seek">Перемотка: %1$s / %2$s</string>
     <string name="player_title">Плеер</string>
     <string name="player_translator">Перевод: %1$s</string>
     <string name="player_quality">Качество: %1$s</string>
@@ -77,7 +81,7 @@
     <string name="menu_search">Поиск</string>
     <string name="menu_home">Главная</string>
     <string name="menu_settings">Настройки</string>
-    <string name="menu_refresh">Обновить</string>
+    <string name="menu_refresh">Обновить страницу</string>
     <string name="menu_back">Назад</string>
     <string name="menu_exit">Выход</string>
     <string name="menu_version">Версия %1$s</string>

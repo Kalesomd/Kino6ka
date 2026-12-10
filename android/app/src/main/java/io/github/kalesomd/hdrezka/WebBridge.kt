@@ -18,6 +18,9 @@ class WebBridge(
     private val onFullscreenState: (Boolean) -> Unit,
     private val onProgress: (JSONObject) -> Unit,
     private val onFocusMenu: () -> Unit,
+    private val onPlayerMenu: () -> Unit,
+    private val onSeekDialog: () -> Unit,
+    private val onEditableFocus: (Boolean) -> Unit,
 ) {
     private val allowedOrigins = origins
 
@@ -50,6 +53,12 @@ class WebBridge(
             }
             "progress" -> webView.post { onProgress(json) }
             "focusMenu" -> webView.post { onFocusMenu() }
+            "playerMenu" -> webView.post { onPlayerMenu() }
+            "seekDialog" -> webView.post { onSeekDialog() }
+            "editable" -> {
+                val value = json.optBoolean("value", false)
+                webView.post { onEditableFocus(value) }
+            }
         }
     }
 

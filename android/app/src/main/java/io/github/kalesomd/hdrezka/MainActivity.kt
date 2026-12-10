@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
 import android.view.View
@@ -16,6 +17,7 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -82,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private var progressDialog: AlertDialog? = null
     private var pendingInstallFile: File? = null
     private var updateCheckInProgress = false
+    private var editableFocused = false
 
     private val hasTouchscreen: Boolean by lazy {
         packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
@@ -164,6 +167,9 @@ class MainActivity : AppCompatActivity() {
             onFullscreenState = { fullscreen -> pageFullscreen = fullscreen },
             onProgress = { progress -> playbackTracker.onProgress(progress) },
             onFocusMenu = { focusMenuButton() },
+            onPlayerMenu = { showPlayerDialog() },
+            onSeekDialog = { openSeekDialog() },
+            onEditableFocus = { focused -> editableFocused = focused },
         )
         webBridge.install()
 
@@ -328,6 +334,22 @@ class MainActivity : AppCompatActivity() {
             } else if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return true
             }
+        }
+
+        // Фокус в поле ввода: отдаём клавиши экранной клавиатуре,
+        // иначе D-pad/OK уводили бы фокус со страницы и клавиатура закрывалась.
+        if (editableFocused) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                webView.evaluateJavascript(
+                    "(function(){var a=document.activeElement;if(a&&a.blur)a.blur();})()",
+                    null,
+                )
+                getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(webView.windowToken, 0)
+                editableFocused = false
+                return true
+            }
+            return super.dispatchKeyEvent(event)
         }
 
         if (keyMapper.handle(event)) return true
@@ -500,7 +522,7 @@ class MainActivity : AppCompatActivity() {
         }
         search.setOnClickListener {
             closeDrawer()
-            focusSearch()
+            showSearchDialog()
         }
         home.setOnClickListener {
             closeDrawer()
@@ -727,13 +749,69 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun focusSearch() {
-        webView.evaluateJavascript(
-            "(window.__tvFocusSearch && window.__tvFocusSearch()) || false",
-        ) { result ->
-            if (result?.contains("true") == true) {
-                webView.post { showKeyboard() }
+        // Ждём, пока закроется меню и WebView вернёт себе фокус: иначе
+        // страница сбрасывает фокус на логотип и клавиатура тут же гаснет.
+        webView.postDelayed({
+            webView.evaluateJavascript(
+                "(window.__tvFocusSearch && window.__tvFocusSearch()) || false",
+            ) { result ->
+                if (result?.contains("true") == true) {
+                    webView.postDelayed({ showKeyboard() }, 120)
+                }
+            }
+        }, 260)
+    }
+
+    private fun showSearchDialog() {
+        val density = resources.displayMetrics.density
+        val padding = (24 * density).toInt()
+        val input = EditText(this).apply {
+            setSingleLine()
+            hint = getString(R.string.search_hint)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(padding, padding / 2, padding, 0)
+            addView(
+                input,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.menu_search)
+            .setView(container)
+            .setPositiveButton(R.string.search_action) { _, _ -> submitSearch(input.text.toString()) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                submitSearch(input.text.toString())
+                dialog.dismiss()
+                true
+            } else {
+                false
             }
         }
+        dialog.setOnShowListener {
+            input.requestFocus()
+            input.postDelayed({
+                getSystemService(InputMethodManager::class.java)
+                    ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }, 150)
+        }
+        dialog.show()
+    }
+
+    private fun submitSearch(query: String) {
+        val text = query.trim()
+        if (text.isEmpty()) return
+        webView.evaluateJavascript(
+            "window.__tvSearch && window.__tvSearch(${JSONObject.quote(text)});",
+            null,
+        )
     }
 
     private fun handleBack() {
@@ -909,8 +987,15 @@ class MainActivity : AppCompatActivity() {
             }
             val quality = info.optString("quality").ifBlank { "—" }
             val volume = info.optInt("volume", 0)
+            val position = info.optInt("position", 0)
+            val duration = info.optInt("duration", 0)
 
             val labels = arrayOf(
+                getString(
+                    R.string.player_seek,
+                    formatTime(position),
+                    if (duration > 0) formatTime(duration) else "—",
+                ),
                 getString(R.string.player_translator, activeTranslator),
                 getString(R.string.player_quality, quality),
                 getString(R.string.player_volume, volume),
@@ -920,15 +1005,70 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.player_title)
                 .setItems(labels) { _, which ->
                     when (which) {
-                        0 -> showTranslatorDialog(translators)
-                        1 -> showQualityDialog(quality)
-                        2 -> showVolumeDialog(volume)
-                        3 -> toggleFullscreenFromPage()
+                        0 -> showSeekDialog(position, duration)
+                        1 -> showTranslatorDialog(translators)
+                        2 -> showQualityDialog(quality)
+                        3 -> showVolumeDialog(volume)
+                        4 -> toggleFullscreenFromPage()
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
+    }
+
+    private fun openSeekDialog() {
+        webView.evaluateJavascript(
+            "(window.__tvPlayerInfo && window.__tvPlayerInfo()) || null",
+        ) { result ->
+            val info = runCatching { JSONObject(result) }.getOrNull() ?: return@evaluateJavascript
+            showSeekDialog(
+                info.optInt("position", 0),
+                info.optInt("duration", 0),
+            )
+        }
+    }
+
+    private fun showSeekDialog(position: Int, duration: Int) {
+        val total = duration.coerceAtLeast(1)
+        val density = resources.displayMetrics.density
+        val padding = (24 * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, 0)
+        }
+        val label = TextView(this).apply {
+            text = "${formatTime(position)} / ${formatTime(total)}"
+        }
+        val seekBar = SeekBar(this).apply {
+            max = total
+            progress = position.coerceIn(0, total)
+            keyProgressIncrement = settings.seekStepSeconds.coerceAtLeast(5)
+        }
+        layout.addView(label)
+        layout.addView(seekBar)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.player_seek_title)
+            .setView(layout)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                label.text = "${formatTime(progress)} / ${formatTime(total)}"
+                if (fromUser) {
+                    webView.evaluateJavascript(
+                        "window.__tvSeekTo && window.__tvSeekTo($progress);",
+                        null,
+                    )
+                }
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar) = Unit
+        })
+        dialog.setOnShowListener { seekBar.requestFocus() }
+        dialog.show()
     }
 
     private fun showTranslatorDialog(translators: JSONArray) {
@@ -1193,9 +1333,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showKeyboard() {
-        webView.requestFocus()
+        // WebView уже во фокусе после закрытия меню; повторный requestFocus()
+        // сбрасывал DOM-фокус на логотип и клавиатура сразу исчезала.
         getSystemService(InputMethodManager::class.java)
-            ?.showSoftInput(webView, 0)
+            ?.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun hideSystemBars() {

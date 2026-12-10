@@ -111,6 +111,16 @@
     }
   }
 
+  function postHostMessage(payload) {
+    try {
+      if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
+        window.tvHost.postMessage(JSON.stringify(payload));
+      }
+    } catch (e) {
+      /* мост недоступен */
+    }
+  }
+
   // Карусель новинок сдвигается не скроллом страницы, а кнопками prev/next.
   // Если фокус уходит на карточку за краем, прокручиваем карусель и
   // возвращаем фокус уже на видимую карточку.
@@ -189,6 +199,71 @@
     }
 
     var activeControl = active && active.getAttribute && active.getAttribute('data-tv-control');
+
+    // Шкала перемотки и громкость: ←/→ меняют значение на месте.
+    if (activeControl && (direction === 'left' || direction === 'right')) {
+      if (active.getAttribute('data-tv-seek')) {
+        wakePlayerControls();
+        var stepOnSeek = CONFIG.seekStep || 10;
+        media('seek', direction === 'right' ? stepOnSeek : -stepOnSeek);
+        return true;
+      }
+      if (active.getAttribute('data-tv-volume')) {
+        wakePlayerControls();
+        changeVolume(direction === 'right' ? 5 : -5);
+        return true;
+      }
+    }
+
+    // С горизонтальной шкалы перемотки вниз — к громкости и настройкам,
+    // вверх — обратно на плеер.
+    if (activeControl && active.getAttribute('data-tv-seek') && direction === 'down') {
+      var seekRect = active.getBoundingClientRect();
+      var nextControl = null;
+      var nextLeft = 0;
+      var seekItems = controlItems();
+      for (var si = 0; si < seekItems.length; si++) {
+        var sr = seekItems[si].getBoundingClientRect();
+        if (sr.left <= seekRect.right - 8) continue;
+        if (Math.abs((sr.top + sr.height / 2) - (seekRect.top + seekRect.height / 2)) > 80) continue;
+        if (!nextControl || sr.left < nextLeft) {
+          nextControl = seekItems[si];
+          nextLeft = sr.left;
+        }
+      }
+      focusElement(nextControl || player);
+      return true;
+    }
+    if (activeControl && active.getAttribute('data-tv-seek') && direction === 'up') {
+      focusElement(player);
+      return true;
+    }
+
+    // С громкости вверх — на плеер, вниз — к следующей кнопке справа
+    // (субтитры/настройки), чтобы не застрять на регулировке.
+    if (activeControl && active.getAttribute('data-tv-volume') &&
+        (direction === 'up' || direction === 'down')) {
+      if (direction === 'up') {
+        focusElement(player);
+        return true;
+      }
+      var volRect = active.getBoundingClientRect();
+      var afterVolume = null;
+      var afterLeft = 0;
+      var volItems = controlItems();
+      for (var vi = 0; vi < volItems.length; vi++) {
+        if (volItems[vi].getAttribute('data-tv-volume')) continue;
+        var vr = volItems[vi].getBoundingClientRect();
+        if (vr.left <= volRect.right - 4) continue;
+        if (Math.abs((vr.top + vr.height / 2) - (volRect.top + volRect.height / 2)) > 80) continue;
+        if (!afterVolume || vr.left < afterLeft) {
+          afterVolume = volItems[vi];
+          afterLeft = vr.left;
+        }
+      }
+      focusElement(afterVolume || player);
+      return true;
+    }
 
     // Во время видео ←/→ перематывают, если фокус не на панели/меню плеера.
     if ((direction === 'left' || direction === 'right') && !activeControl && isAnyVideoPlaying()) {
@@ -379,6 +454,17 @@
       if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME' || el.tagName === 'STYLE') continue;
 
       var rect = el.getBoundingClientRect();
+      // Шкалу перемотки делаем фокусируемой: на ней ←/→ перематывают.
+      if (rect.width > 200 && rect.height >= 6 && rect.height < 24) {
+        var seekCursor = '';
+        try { seekCursor = window.getComputedStyle(el).cursor; } catch (e) { seekCursor = ''; }
+        if (seekCursor === 'pointer') {
+          el.setAttribute('tabindex', '0');
+          el.setAttribute('data-tv-control', '1');
+          el.setAttribute('data-tv-seek', '1');
+          continue;
+        }
+      }
       if (rect.width < 16 || rect.height < 16) continue;
 
       var cursor = '';
@@ -387,8 +473,6 @@
 
       var text = (el.innerText || '').replace(/\s+/g, ' ').trim();
       if (/premium|премиум/i.test(text)) continue;
-      // Шкалу перемотки не фокусируем: перемотка — стрелками на плеере.
-      if (rect.width > 200 && rect.height < 24) continue;
       // Внутри уже размеченного пункта меню отдельные подписи не нужны.
       if (el.closest && el.closest('[data-tv-control]')) continue;
 
@@ -397,6 +481,9 @@
     }
 
     markFullscreenControl(player, playerRect);
+    markVolumeControls(player, playerRect);
+    markTimeElements(player, playerRect);
+    updateTimeBadge();
   }
 
   function markFullscreenControl(player, playerRect) {
@@ -436,6 +523,188 @@
     if (gear) gear.el.setAttribute('data-tv-gear', '1');
   }
 
+  // Громкость PlayerJS — динамик и индикатор уровня; помечаем их,
+  // чтобы ←/→ меняли уровень, а OK выключал/включал звук.
+  // Берём именно группу сразу после шкалы перемотки, не задевая субтитры.
+  function markVolumeControls(player, playerRect) {
+    var seek = player.querySelector('[data-tv-seek]');
+    if (!seek) return;
+    var stale = player.querySelectorAll('[data-tv-volume]');
+    for (var k = 0; k < stale.length; k++) stale[k].removeAttribute('data-tv-volume');
+    var seekRect = seek.getBoundingClientRect();
+    var nodes = player.getElementsByTagName('*');
+    var items = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-control') !== '1') continue;
+      if (el.getAttribute('data-tv-volume')) continue;
+      if (el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen')) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.width < 8 || rect.width > 60 || rect.height > 60) continue;
+      if (rect.top < playerRect.top + playerRect.height * 0.6) continue;
+      if ((el.innerText || '').trim()) continue;
+      if (rect.left <= seekRect.right - 4) continue;
+      items.push({ el: el, rect: rect });
+    }
+    items.sort(function (a, b) { return a.rect.left - b.rect.left; });
+    var prevRight = seekRect.right;
+    for (var j = 0; j < items.length; j++) {
+      if (items[j].rect.left - prevRight > 30) break;
+      items[j].el.setAttribute('data-tv-volume', '1');
+      prevRight = items[j].rect.right;
+    }
+  }
+
+  // PlayerJS рисует текущее время и длительность двумя absolute-блоками,
+  // которые на узком плеере накладываются друг на друга. Прячем их
+  // и показываем одно аккуратное время в углу.
+  function markTimeElements(player, playerRect) {
+    var nodes = player.getElementsByTagName('*');
+    var re = /^\/?\s*\d{1,2}:\d{2}(:\d{2})?$/;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-time')) continue;
+      if (el.getAttribute('data-tv-control')) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.top < playerRect.top + playerRect.height * 0.75) continue;
+      if (rect.width < 4 || rect.height < 4) continue;
+      var text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!re.test(text)) continue;
+      el.setAttribute('data-tv-time', '1');
+    }
+  }
+
+  function formatClock(seconds) {
+    var total = Math.max(0, Math.round(Number(seconds) || 0));
+    var h = Math.floor(total / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var s = total % 60;
+    var pad = function (v) { return v < 10 ? '0' + v : '' + v; };
+    if (h > 0) return h + ':' + pad(m) + ':' + pad(s);
+    return m + ':' + pad(s);
+  }
+
+  function timeBadgeHost() {
+    var player = playerElement();
+    if (!player) return null;
+    return player.querySelector('#oframecdnplayer') ||
+      player.querySelector('.b-player__container_cdn') ||
+      player;
+  }
+
+  function ensureTimeBadge() {
+    var host = timeBadgeHost();
+    if (!host) return null;
+    var badge = document.getElementById('tv-time-badge');
+    if (badge && badge.parentElement === host) return badge;
+    if (badge && badge.parentElement) badge.parentElement.removeChild(badge);
+    badge = document.createElement('div');
+    badge.id = 'tv-time-badge';
+    badge.className = 'tv-show';
+    badge.style.cssText = 'position:absolute;right:10px;top:10px;z-index:2147483000;' +
+      'background:rgba(0,0,0,.6);color:#fff;font:13px/1.4 sans-serif;padding:2px 8px;' +
+      'border-radius:4px;pointer-events:none;display:none;white-space:nowrap;';
+    host.appendChild(badge);
+    return badge;
+  }
+
+  function updateTimeBadge() {
+    var badge = ensureTimeBadge();
+    if (!badge) return;
+    var video = findVideo();
+    if (!video || !isFinite(video.duration) || video.duration <= 0) {
+      badge.style.display = 'none';
+      return;
+    }
+    badge.textContent = formatClock(video.currentTime) + ' / ' + formatClock(video.duration);
+    badge.style.display = 'block';
+  }
+
+  var osdTimer = 0;
+
+  function showOsd(text) {
+    var host = timeBadgeHost();
+    if (!host) return;
+    var osd = document.getElementById('tv-osd-badge');
+    if (!osd || osd.parentElement !== host) {
+      if (osd && osd.parentElement) osd.parentElement.removeChild(osd);
+      osd = document.createElement('div');
+      osd.id = 'tv-osd-badge';
+      osd.className = 'tv-show';
+      osd.style.cssText = 'position:absolute;left:50%;bottom:70px;transform:translateX(-50%);' +
+        'z-index:2147483000;background:rgba(0,0,0,.75);color:#fff;font:16px/1.4 sans-serif;' +
+        'padding:6px 14px;border-radius:6px;pointer-events:none;white-space:nowrap;';
+      host.appendChild(osd);
+    }
+    osd.textContent = text;
+    osd.style.display = 'block';
+    if (osdTimer) window.clearTimeout(osdTimer);
+    osdTimer = window.setTimeout(function () {
+      var el = document.getElementById('tv-osd-badge');
+      if (el) el.style.display = 'none';
+    }, 1200);
+  }
+
+  function changeVolume(delta) {
+    var video = findVideo();
+    if (!video) return false;
+    if (video.muted && delta > 0) {
+      try { video.muted = false; } catch (e) { /* ignore */ }
+    }
+    var value = Math.max(0, Math.min(1, (video.volume || 0) + delta / 100));
+    try { video.volume = value; } catch (e) { /* ignore */ }
+    playerApi('volume', value);
+    showOsd('Громкость: ' + Math.round(value * 100) + '%');
+    return true;
+  }
+
+  function toggleMute() {
+    var video = findVideo();
+    if (!video) return false;
+    var muted = !video.muted;
+    try { video.muted = muted; } catch (e) { /* ignore */ }
+    playerApi('mute', muted);
+    showOsd(muted ? 'Звук выключен' : 'Звук включён');
+    return true;
+  }
+
+  function seekTo(seconds) {
+    var video = findVideo();
+    var target = Math.max(0, Number(seconds) || 0);
+    if (video && isFinite(video.duration)) target = Math.min(video.duration - 0.5, target);
+    playerApi('seek', target);
+    if (video) {
+      try { video.currentTime = target; } catch (e) { /* ignore */ }
+    }
+    updateTimeBadge();
+    return true;
+  }
+
+  // Поиск: заполняем штатное поле и нажимаем кнопку сайта.
+  function tvSearch(query) {
+    var el = document.getElementById('search-field');
+    if (!el) return false;
+    var form = el.form;
+    var btn = (form && form.querySelector('.b-search__submit')) ||
+      document.querySelector('.b-search__submit');
+    el.value = query;
+    try {
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (e) {
+      /* ignore */
+    }
+    if (btn && typeof btn.click === 'function') {
+      btn.click();
+      return true;
+    }
+    if (form) {
+      form.submit();
+      return true;
+    }
+    return false;
+  }
+
   function playerInfo() {
     var translators = [];
     if (RESUME.translator) {
@@ -461,7 +730,9 @@
       translators: translators,
       quality: quality,
       volume: video ? Math.round((video.volume || 0) * 100) : 0,
-      muted: video ? !!video.muted : false
+      muted: video ? !!video.muted : false,
+      position: video ? Math.max(0, Math.round(video.currentTime || 0)) : 0,
+      duration: video && isFinite(video.duration) ? Math.max(0, Math.round(video.duration)) : 0
     };
   }
 
@@ -474,39 +745,65 @@
       var video = findVideo();
       var time = video ? video.currentTime : 0;
       try { el.click(); } catch (e) { return false; }
-      keepPlaybackPosition(time);
+      keepPlaybackPosition(time, true);
     }
     return true;
   }
 
   // После смены перевода/качества плеер перезагружает поток с нуля.
-  // Возвращаем позицию и запускаем воспроизведение.
-  function keepPlaybackPosition(time) {
-    var started = Date.now();
-    var applied = 0;
+  // Возвращаем позицию и запускаем воспроизведение; ждём готовности
+  // нового потока до 20 секунд (1080p на слабых ТВ стартует не сразу).
+  var pendingSeek = null;
 
-    function tick() {
-      var video = findVideo();
-      if (video && video.readyState >= 1) {
-        if (Math.abs(video.currentTime - time) > 5) {
-          try {
-            video.currentTime = time;
-            playerApi('seek', time);
-            playPlayer();
-          } catch (e) {
-            /* ignore */
-          }
-          applied++;
-        } else if (video.paused) {
-          playPlayer();
+  function keepPlaybackPosition(time, waitNewVideo) {
+    pendingSeek = {
+      time: Math.max(0, Number(time) || 0),
+      until: Date.now() + 60000,
+      applied: 0,
+      started: Date.now(),
+      sourceEl: waitNewVideo ? findVideo() : null
+    };
+    window.setTimeout(tryPendingSeek, 500);
+  }
+
+  function findReloadedVideo(sourceEl) {
+    if (!sourceEl) return findVideo();
+    var videos = document.getElementsByTagName('video');
+    for (var i = 0; i < videos.length; i++) {
+      if (videos[i] === sourceEl) continue;
+      if (videos[i].currentSrc || videos[i].readyState > 0) return videos[i];
+    }
+    // Старый плеер ещё не заменён — ждём новый элемент до 15 секунд.
+    if (Date.now() - pendingSeek.started < 15000) return null;
+    return findVideo();
+  }
+
+  function tryPendingSeek() {
+    if (!pendingSeek) return;
+    var video = findReloadedVideo(pendingSeek.sourceEl);
+    if (video && video.readyState >= 1) {
+      var diff = Math.abs(video.currentTime - pendingSeek.time);
+      if (diff > 5 && pendingSeek.applied < 10) {
+        try {
+          video.currentTime = pendingSeek.time;
+          playerApi('seek', pendingSeek.time);
+        } catch (e) {
+          /* ignore */
+        }
+        pendingSeek.applied++;
+      } else if (diff <= 5) {
+        if (video.paused) playPlayer();
+        if (diff <= 3) {
+          pendingSeek = null;
+          return;
         }
       }
-      if (Date.now() - started < 8000 && applied < 2) {
-        window.setTimeout(tick, 700);
-      }
     }
-
-    window.setTimeout(tick, 700);
+    if (pendingSeek && Date.now() < pendingSeek.until && pendingSeek.applied < 10) {
+      window.setTimeout(tryPendingSeek, 600);
+    } else {
+      pendingSeek = null;
+    }
   }
 
   function setVolume(percent) {
@@ -962,6 +1259,23 @@
       return 'clicked';
     }
 
+    if (el.getAttribute && el.getAttribute('data-tv-seek')) {
+      postHostMessage({ type: 'seekDialog' });
+      return 'clicked';
+    }
+
+    if (el.getAttribute && el.getAttribute('data-tv-volume')) {
+      toggleMute();
+      return 'clicked';
+    }
+
+    if (el.getAttribute && el.getAttribute('data-tv-gear')) {
+      // Шестерёнка PlayerJS открывает нативное меню плеера: в нём перевод,
+      // качество, громкость и перемотка выбираются пультом надёжно.
+      postHostMessage({ type: 'playerMenu' });
+      return 'clicked';
+    }
+
     if (el.getAttribute && el.getAttribute('data-tv-fullscreen')) {
       // Полный экран требует пользовательского жеста — Kotlin отправит
       // нативную клавишу F, которую понимает PlayerJS.
@@ -997,6 +1311,8 @@
     style.id = '__tv_focus_style';
     style.textContent = 'html body.tv-dpad :focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
       + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
+      // Время PlayerJS накладывается само на себя — показываем своё.
+      + 'html body #player [data-tv-time]{display:none!important;}'
       // Карусель: вместо рамки вокруг текста — оранжевые полосы
       // сверху и снизу постера (cover-блок карточки).
       + 'html body.tv-dpad .b-newest_slider .b-content__inline_item{position:relative!important;}'
@@ -1271,7 +1587,18 @@
   document.addEventListener('pause', postPlaybackState, true);
   document.addEventListener('ended', postPlaybackState, true);
 
-  document.addEventListener('timeupdate', function () { sendProgress(false); }, true);
+  document.addEventListener('timeupdate', function () {
+    sendProgress(false);
+    updateTimeBadge();
+  }, true);
+  document.addEventListener('durationchange', updateTimeBadge, true);
+  document.addEventListener('loadedmetadata', updateTimeBadge, true);
+  document.addEventListener('loadedmetadata', function () {
+    window.setTimeout(tryPendingSeek, 300);
+  }, true);
+  document.addEventListener('canplay', function () {
+    window.setTimeout(tryPendingSeek, 300);
+  }, true);
   document.addEventListener('pause', function () { sendProgress(true); }, true);
   document.addEventListener('ended', function () { sendProgress(true); }, true);
   window.addEventListener('pagehide', function () { sendProgress(true); }, true);
@@ -1414,6 +1741,24 @@
     return false;
   }
 
+  // Сообщаем Kotlin, когда фокус в поле ввода: тогда D-pad/OK уходят
+  // в экранную клавиатуру, а не в JS-навигацию.
+  function isEditableElement(el) {
+    if (!el) return false;
+    var tag = (el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+  }
+
+  function postEditableFocus() {
+    postHostMessage({ type: 'editable', value: isEditableElement(document.activeElement) });
+  }
+
+  document.addEventListener('focusin', postEditableFocus, true);
+  document.addEventListener('focusout', function () {
+    window.setTimeout(postEditableFocus, 80);
+  }, true);
+  postEditableFocus();
+
   window.__tvNav = nav;
   window.__tvActivate = activate;
   window.__tvMedia = media;
@@ -1426,6 +1771,8 @@
   window.__tvSetTranslator = setTranslator;
   window.__tvSetVolume = setVolume;
   window.__tvSetQuality = setQuality;
+  window.__tvSeekTo = seekTo;
+  window.__tvSearch = tvSearch;
 
   ensureFocusStyle();
   ensureTouchStyle();
