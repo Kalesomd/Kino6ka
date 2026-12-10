@@ -630,7 +630,9 @@ class MainActivity : AppCompatActivity() {
         updateResumeItem()
         updateDrawerLabels()
         prepareDrawer(startInSettings)
-        drawerSearch.post { drawerItems.getOrNull(drawerIndex)?.requestFocus() }
+        drawerSearch.postDelayed({
+            if (drawerOpen) drawerItems.getOrNull(drawerIndex)?.requestFocus()
+        }, DRAWER_ANIM_MS + 60)
     }
 
     private fun prepareDrawer(settingsMode: Boolean) {
@@ -717,7 +719,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun moveDrawerFocus(delta: Int) {
         if (drawerItems.isEmpty()) return
-        var index = drawerIndex
+        val focusedIndex = drawerItems.indexOfFirst { it.hasFocus() }
+        if (focusedIndex < 0) {
+            // Фокус ещё не перешёл в меню — сначала ставим его на текущий пункт,
+            // иначе первый DOWN/UP перескочил бы через строку.
+            drawerItems.getOrNull(drawerIndex)?.requestFocus()
+            return
+        }
+        var index = focusedIndex
         repeat(drawerItems.size) {
             index = (index + delta).coerceIn(0, drawerItems.lastIndex)
             if (drawerItems[index].isVisible) {
@@ -1130,7 +1139,7 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.player_volume, volume),
                 getString(R.string.player_fullscreen),
             )
-            MaterialAlertDialogBuilder(this)
+            val dialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.player_title)
                 .setAdapter(tvAdapter(labels)) { _, which ->
                     when (which) {
@@ -1142,7 +1151,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
-                .show()
+                .create()
+            dialog.setOnShowListener {
+                dialog.listView?.setSelection(0)
+                dialog.listView?.requestFocus()
+            }
+            dialog.show()
         }
     }
 
@@ -1213,7 +1227,7 @@ class MainActivity : AppCompatActivity() {
             labels.add(if (item.optBoolean("active", false)) "• $label" else label)
             ids.add(item.optString("id"))
         }
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.player_translator_title)
             .setAdapter(tvAdapter(labels.toTypedArray())) { _, which ->
                 val id = ids.getOrNull(which) ?: return@setAdapter
@@ -1224,7 +1238,15 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, R.string.player_switch_translator, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            val active = ids.indices.firstOrNull { index ->
+                translators.optJSONObject(index)?.optBoolean("active", false) == true
+            } ?: 0
+            dialog.listView?.setSelection(active)
+            dialog.listView?.requestFocus()
+        }
+        dialog.show()
     }
 
     private fun showQualityDialog(currentQuality: String) {
@@ -1232,7 +1254,7 @@ class MainActivity : AppCompatActivity() {
         val labels = qualities.map {
             if (it.equals(currentQuality, ignoreCase = true)) "• $it" else it
         }.toTypedArray()
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.player_quality_title)
             .setAdapter(tvAdapter(labels)) { _, which ->
                 val quality = qualities[which]
@@ -1243,7 +1265,15 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, R.string.player_switch_quality, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            val active = qualities.indexOfFirst {
+                it.equals(currentQuality, ignoreCase = true)
+            }.coerceAtLeast(0)
+            dialog.listView?.setSelection(active)
+            dialog.listView?.requestFocus()
+        }
+        dialog.show()
     }
 
     private fun showVolumeDialog(volume: Int) {
