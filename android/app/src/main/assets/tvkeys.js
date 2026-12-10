@@ -97,6 +97,7 @@
   }
 
   function focusElement(el) {
+    markDpad();
     try {
       el.focus({ preventScroll: true });
     } catch (e) {
@@ -145,6 +146,17 @@
         media('seek', direction === 'right' ? step : -step);
         return true;
       }
+      if (direction === 'up') {
+        // Вверх с плеера — нативное меню (в т.ч. настройки на пультах
+        // без отдельной кнопки). Вниз открывает панель управления.
+        window.__tvLastFocus = active;
+        try {
+          window.tvHost.postMessage(JSON.stringify({ type: 'focusMenu' }));
+        } catch (e) {
+          /* ignore */
+        }
+        return true;
+      }
       if (direction === 'down') {
         try { player.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
         wakePlayerControls();
@@ -160,9 +172,34 @@
       }
     }
 
+    // Вверх с самого верха — нативная иконка меню (пульты без кнопки настроек).
+    if (direction === 'up') {
+      var activeRect = active && active.getBoundingClientRect ? active.getBoundingClientRect() : null;
+      var atTop = !active || active === document.body || active === document.documentElement ||
+        (activeRect && activeRect.top <= 4 && (window.scrollY || 0) <= 4);
+      if (atTop) {
+        window.__tvLastFocus = active;
+        try {
+          window.tvHost.postMessage(JSON.stringify({ type: 'focusMenu' }));
+        } catch (e) {
+          /* ignore */
+        }
+        return true;
+      }
+    }
+
+    var activeControl = active && active.getAttribute && active.getAttribute('data-tv-control');
+
+    // Во время видео ←/→ перематывают, если фокус не на панели/меню плеера.
+    if ((direction === 'left' || direction === 'right') && !activeControl && isAnyVideoPlaying()) {
+      wakePlayerControls();
+      var seekStep = CONFIG.seekStep || 10;
+      media('seek', direction === 'right' ? seekStep : -seekStep);
+      return true;
+    }
+
     var target;
-    var activeIsControl = active && active.getAttribute && active.getAttribute('data-tv-control');
-    if (activeIsControl) {
+    if (activeControl) {
       // С панели управления вверх — обратно на плеер (там ←/→ перематывают).
       if (direction === 'up') {
         var playerRect = player.getBoundingClientRect();
@@ -375,7 +412,174 @@
       if ((el.innerText || '').trim()) continue;
       if (!best || rect.left > best.left) best = { el: el, left: rect.left };
     }
-    if (best) best.el.setAttribute('data-tv-fullscreen', '1');
+    if (best) {
+      best.el.setAttribute('data-tv-fullscreen', '1');
+      markGearControl(player, playerRect, best.el);
+    }
+  }
+
+  function markGearControl(player, playerRect, fullscreenEl) {
+    var fsRect = fullscreenEl.getBoundingClientRect();
+    var nodes = player.getElementsByTagName('*');
+    var gear = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-control') !== '1') continue;
+      if (el === fullscreenEl) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.top < playerRect.top + playerRect.height * 0.6) continue;
+      if (rect.width > 60 || rect.height > 60) continue;
+      if (rect.left >= fsRect.left) continue;
+      if ((el.innerText || '').trim()) continue;
+      if (!gear || rect.left > gear.rect.left) gear = { el: el, rect: rect };
+    }
+    if (gear) gear.el.setAttribute('data-tv-gear', '1');
+  }
+
+  function playerInfo() {
+    var translators = [];
+    if (RESUME.translator) {
+      var items = document.querySelectorAll(RESUME.translator);
+      var attr = RESUME.translatorAttr || 'data-translator_id';
+      for (var i = 0; i < items.length; i++) {
+        translators.push({
+          id: items[i].getAttribute(attr) || '',
+          label: (items[i].innerText || '').replace(/\s+/g, ' ').trim(),
+          active: items[i].classList.contains('active') || items[i].classList.contains('act')
+        });
+      }
+    }
+
+    var quality = '';
+    try {
+      quality = (CDNPlayer.api('quality') || '').replace(/<[^>]*>/g, '').trim();
+    } catch (e) {
+      /* ignore */
+    }
+    var video = findVideo();
+    return {
+      translators: translators,
+      quality: quality,
+      volume: video ? Math.round((video.volume || 0) * 100) : 0,
+      muted: video ? !!video.muted : false
+    };
+  }
+
+  function setTranslator(id) {
+    if (!RESUME.translator) return false;
+    var attr = RESUME.translatorAttr || 'data-translator_id';
+    var el = document.querySelector(RESUME.translator + '[' + attr + '="' + id + '"]');
+    if (!el) return false;
+    if (!el.classList.contains('active') && !el.classList.contains('act')) {
+      var video = findVideo();
+      var time = video ? video.currentTime : 0;
+      try { el.click(); } catch (e) { return false; }
+      keepPlaybackPosition(time);
+    }
+    return true;
+  }
+
+  // После смены перевода/качества плеер перезагружает поток с нуля.
+  // Возвращаем позицию и запускаем воспроизведение.
+  function keepPlaybackPosition(time) {
+    var started = Date.now();
+    var applied = 0;
+
+    function tick() {
+      var video = findVideo();
+      if (video && video.readyState >= 1) {
+        if (Math.abs(video.currentTime - time) > 5) {
+          try {
+            video.currentTime = time;
+            playerApi('seek', time);
+            playPlayer();
+          } catch (e) {
+            /* ignore */
+          }
+          applied++;
+        } else if (video.paused) {
+          playPlayer();
+        }
+      }
+      if (Date.now() - started < 8000 && applied < 2) {
+        window.setTimeout(tick, 700);
+      }
+    }
+
+    window.setTimeout(tick, 700);
+  }
+
+  function setVolume(percent) {
+    var video = findVideo();
+    if (!video) return false;
+    var value = Math.max(0, Math.min(1, Number(percent) / 100));
+    try {
+      video.muted = false;
+      video.volume = value;
+    } catch (e) {
+      /* ignore */
+    }
+    playerApi('volume', value);
+    return true;
+  }
+
+  // Открывает настройки PlayerJS → «Качество» и кликает нужный пункт.
+  function setQuality(name) {
+    var currentVideo = findVideo();
+    var time = currentVideo ? currentVideo.currentTime : 0;
+    wakePlayerControls();
+    window.setTimeout(function () {
+      enhancePlayerControls();
+      var gear = document.querySelector('[data-tv-gear]');
+      if (!gear) return;
+      clickPlayerControl(gear);
+
+      window.setTimeout(function () {
+        var rows = document.querySelectorAll('#player [data-tv-control]');
+        var qualityRow = null;
+        for (var i = 0; i < rows.length; i++) {
+          var text = (rows[i].innerText || '').replace(/\s+/g, ' ').trim();
+          if (text.indexOf('Качество') === 0) {
+            qualityRow = rows[i];
+            break;
+          }
+        }
+        if (!qualityRow) return;
+        clickPlayerControl(qualityRow);
+
+        window.setTimeout(function () {
+          var option = findQualityOption(name);
+          if (option) {
+            clickPlayerControl(option);
+            keepPlaybackPosition(time);
+          }
+        }, 500);
+      }, 450);
+    }, 250);
+    return true;
+  }
+
+  // Пункты подменю качества не получают data-tv-control (PlayerJS
+  // перерисовывает их после открытия), поэтому ищем по точному тексту.
+  function findQualityOption(name) {
+    var player = playerElement();
+    if (!player) return null;
+    var nodes = player.getElementsByTagName('*');
+    var best = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.tagName === 'VIDEO' || el.tagName === 'STYLE' || el.tagName === 'SCRIPT') continue;
+      var text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (text !== name) continue;
+      var cursor = '';
+      try { cursor = window.getComputedStyle(el).cursor; } catch (e) { continue; }
+      if (cursor !== 'pointer') continue;
+      if (!isVisible(el)) continue;
+      var rect = el.getBoundingClientRect();
+      var area = rect.width * rect.height;
+      if (!best || area > best.area) best = { el: el, area: area };
+    }
+    return best ? best.el : null;
   }
 
   function keepControlsAwake() {
@@ -792,7 +996,14 @@
     var style = document.createElement('style');
     style.id = '__tv_focus_style';
     style.textContent = 'html body.tv-dpad :focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
-      + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}';
+      + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
+      // Карусель: вместо рамки вокруг текста — одна оранжевая полоса
+      // под постером (внизу cover-блока карточки).
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item{position:relative!important;}'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item-cover{position:relative!important;}'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus,'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item :focus{outline:none!important;}'
+      + 'html body.tv-dpad .b-newest_slider .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -1179,13 +1390,39 @@
   window.addEventListener('pagehide', function () { saveState(true); }, true);
   window.addEventListener('beforeunload', function () { saveState(true); });
 
+  function focusContent() {
+    var last = window.__tvLastFocus;
+    if (last && last.isConnected && isVisible(last)) {
+      focusElement(last);
+      return true;
+    }
+    var cards = document.querySelectorAll('.b-content__inline_item a[href]');
+    for (var i = 0; i < cards.length; i++) {
+      if (isVisible(cards[i])) {
+        focusElement(cards[i]);
+        return true;
+      }
+    }
+    var first = pick('down');
+    if (first) {
+      focusElement(first);
+      return true;
+    }
+    return false;
+  }
+
   window.__tvNav = nav;
   window.__tvActivate = activate;
   window.__tvMedia = media;
   window.__tvApplySettings = applySettings;
   window.__tvFocusSearch = focusSearch;
+  window.__tvFocusContent = focusContent;
   window.__tvResume = tvResume;
   window.__tvSendProgress = sendProgress;
+  window.__tvPlayerInfo = playerInfo;
+  window.__tvSetTranslator = setTranslator;
+  window.__tvSetVolume = setVolume;
+  window.__tvSetQuality = setQuality;
 
   ensureFocusStyle();
   ensureTouchStyle();

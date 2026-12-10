@@ -26,6 +26,9 @@
       'html.tv-filter-on body *:not(.tv-show){display:none!important;}'
       + 'html.tv-filter-on body .tv-hidden{display:none!important;}'
       + 'body .tv-hidden{display:none!important;}'
+      // touch-вёрстка сайта резервирует 250px под фиксированную шапку
+      // (body.active-brand.pp), хотя шапка остаётся в потоке — убираем до первого кадра.
+      + 'body{padding-top:0!important;}'
       + (EXTRA_CSS.length ? EXTRA_CSS.join('\n') : '');
     (document.head || root).appendChild(style);
   }

@@ -1,5 +1,6 @@
 package io.github.kalesomd.hdrezka
 
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -19,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -29,6 +31,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -58,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerSearch: TextView
     private lateinit var drawerResume: TextView
     private lateinit var drawerMirror: TextView
+    private lateinit var drawerPlayer: TextView
     private lateinit var drawerAbout: TextView
     private lateinit var drawerUpdates: TextView
 
@@ -78,6 +82,10 @@ class MainActivity : AppCompatActivity() {
     private var progressDialog: AlertDialog? = null
     private var pendingInstallFile: File? = null
     private var updateCheckInProgress = false
+
+    private val hasTouchscreen: Boolean by lazy {
+        packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
     private val drawerItems = mutableListOf<View>()
     private var drawerIndex = 0
 
@@ -137,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         drawerSearch = findViewById(R.id.drawer_search)
         drawerResume = findViewById(R.id.drawer_resume)
         drawerMirror = findViewById(R.id.drawer_mirror)
+        drawerPlayer = findViewById(R.id.drawer_player)
         drawerAbout = findViewById(R.id.drawer_about)
         drawerUpdates = findViewById(R.id.drawer_updates)
         setupDrawer()
@@ -154,6 +163,7 @@ class MainActivity : AppCompatActivity() {
             onFullscreenToggle = { toggleFullscreenFromPage() },
             onFullscreenState = { fullscreen -> pageFullscreen = fullscreen },
             onProgress = { progress -> playbackTracker.onProgress(progress) },
+            onFocusMenu = { focusMenuButton() },
         )
         webBridge.install()
 
@@ -251,6 +261,28 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                 }
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        // Нативный фокус на иконке меню: OK открывает меню. Любая стрелка
+        // возвращает фокус в страницу — на пультах без кнопки «Настройки»
+        // это единственный вход в меню, и из него нужно уметь выйти.
+        if (menuButton.hasFocus()) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                event.keyCode in intArrayOf(
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_BACK,
+                )
+            ) {
+                webView.requestFocus()
+                webView.evaluateJavascript(
+                    "(window.__tvFocusContent && window.__tvFocusContent()) || false",
+                    null,
+                )
+                return true
             }
             return super.dispatchKeyEvent(event)
         }
@@ -447,6 +479,7 @@ class MainActivity : AppCompatActivity() {
         val home = findViewById<View>(R.id.drawer_home)
         val settingsItem = findViewById<View>(R.id.drawer_settings)
         val mirrorItem = findViewById<View>(R.id.drawer_mirror)
+        val playerItem = findViewById<View>(R.id.drawer_player)
         val refresh = findViewById<View>(R.id.drawer_refresh)
         val back = findViewById<View>(R.id.drawer_back)
         val about = findViewById<View>(R.id.drawer_about)
@@ -455,7 +488,7 @@ class MainActivity : AppCompatActivity() {
         drawerItems.clear()
         drawerItems.addAll(
             listOf(
-                drawerResume, search, home, settingsItem, mirrorItem,
+                drawerResume, search, home, settingsItem, mirrorItem, playerItem,
                 refresh, back, about, updates, exit,
             ),
         )
@@ -480,6 +513,10 @@ class MainActivity : AppCompatActivity() {
         mirrorItem.setOnClickListener {
             closeDrawer()
             showMirrorDialog(webView.url)
+        }
+        playerItem.setOnClickListener {
+            closeDrawer()
+            showPlayerDialog()
         }
         refresh.setOnClickListener {
             closeDrawer()
@@ -649,7 +686,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resetMenuForPage() {        menuHandler.removeCallbacks(hideMenuRunnable)
+    private fun resetMenuForPage() {
+        menuHandler.removeCallbacks(hideMenuRunnable)
         menuHandler.removeCallbacks(showMenuOnPauseRunnable)
         menuHandler.removeCallbacks(fullscreenSingleTapRunnable)
         lastFullscreenTapAt = 0
@@ -677,7 +715,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateMenuButton() {
-        menuButton.isVisible = drawerOpen || !videoPlaying || menuRevealedByTouch
+        menuButton.isVisible = drawerOpen || !hasTouchscreen || !videoPlaying || menuRevealedByTouch
+    }
+
+    private fun focusMenuButton() {
+        // Показываем иконку, даже если она была скрыта во время видео:
+        // так до меню можно добраться с пульта без кнопки «Настройки».
+        menuRevealedByTouch = true
+        updateMenuButton()
+        menuButton.requestFocus()
     }
 
     private fun focusSearch() {
@@ -828,6 +874,161 @@ class MainActivity : AppCompatActivity() {
         val host = Uri.parse(webView.url ?: rules.startUrl).host
             ?: rules.allowedHosts.firstOrNull().orEmpty()
         drawerMirror.text = getString(R.string.menu_mirror, host)
+        drawerPlayer.isVisible = isTitlePage()
+    }
+
+    private fun isTitlePage(): Boolean {
+        val path = Uri.parse(webView.url ?: return false).path ?: return false
+        return Regex("^/(films|series|cartoons|animation|documentaries)/")
+            .containsMatchIn(path)
+    }
+
+    /* ---------- Плеер: перевод, качество, громкость ---------- */
+
+    private fun showPlayerDialog() {
+        if (!isTitlePage()) {
+            Toast.makeText(this, R.string.player_no_video, Toast.LENGTH_SHORT).show()
+            return
+        }
+        webView.evaluateJavascript(
+            "(window.__tvPlayerInfo && window.__tvPlayerInfo()) || null",
+        ) { result ->
+            val info = runCatching { JSONObject(result) }.getOrNull()
+            if (info == null) {
+                Toast.makeText(this, R.string.player_no_video, Toast.LENGTH_SHORT).show()
+                return@evaluateJavascript
+            }
+            val translators = info.optJSONArray("translators") ?: JSONArray()
+            var activeTranslator = "—"
+            for (i in 0 until translators.length()) {
+                val item = translators.optJSONObject(i) ?: continue
+                if (item.optBoolean("active", false)) {
+                    activeTranslator = item.optString("label")
+                    break
+                }
+            }
+            val quality = info.optString("quality").ifBlank { "—" }
+            val volume = info.optInt("volume", 0)
+
+            val labels = arrayOf(
+                getString(R.string.player_translator, activeTranslator),
+                getString(R.string.player_quality, quality),
+                getString(R.string.player_volume, volume),
+                getString(R.string.player_fullscreen),
+            )
+            AlertDialog.Builder(this)
+                .setTitle(R.string.player_title)
+                .setItems(labels) { _, which ->
+                    when (which) {
+                        0 -> showTranslatorDialog(translators)
+                        1 -> showQualityDialog(quality)
+                        2 -> showVolumeDialog(volume)
+                        3 -> toggleFullscreenFromPage()
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun showTranslatorDialog(translators: JSONArray) {
+        if (translators.length() == 0) {
+            Toast.makeText(this, R.string.player_no_video, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = ArrayList<String>()
+        val ids = ArrayList<String>()
+        for (i in 0 until translators.length()) {
+            val item = translators.optJSONObject(i) ?: continue
+            val label = item.optString("label")
+            labels.add(if (item.optBoolean("active", false)) "• $label" else label)
+            ids.add(item.optString("id"))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.player_translator_title)
+            .setItems(labels.toTypedArray()) { _, which ->
+                val id = ids.getOrNull(which) ?: return@setItems
+                webView.evaluateJavascript(
+                    "window.__tvSetTranslator && window.__tvSetTranslator(${JSONObject.quote(id)});",
+                    null,
+                )
+                Toast.makeText(this, R.string.player_switch_translator, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showQualityDialog(currentQuality: String) {
+        val qualities = arrayOf("4K", "2K", "1080p Ultra", "1080p", "720p", "480p", "360p")
+        val labels = qualities.map {
+            if (it.equals(currentQuality, ignoreCase = true)) "• $it" else it
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.player_quality_title)
+            .setItems(labels) { _, which ->
+                val quality = qualities[which]
+                webView.evaluateJavascript(
+                    "window.__tvSetQuality && window.__tvSetQuality(${JSONObject.quote(quality)});",
+                    null,
+                )
+                Toast.makeText(this, R.string.player_switch_quality, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showVolumeDialog(volume: Int) {
+        val density = resources.displayMetrics.density
+        val padding = (24 * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, 0)
+        }
+        val label = TextView(this).apply {
+            text = getString(R.string.player_volume, volume)
+        }
+        val seekBar = SeekBar(this).apply {
+            max = 100
+            progress = volume.coerceIn(0, 100)
+        }
+        layout.addView(label)
+        layout.addView(seekBar)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.player_volume_title)
+            .setView(layout)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                webView.evaluateJavascript(
+                    "window.__tvSetVolume && window.__tvSetVolume(${seekBar.progress});",
+                    null,
+                )
+            }
+            .setNeutralButton(R.string.player_mute) { _, _ ->
+                webView.evaluateJavascript(
+                    "window.__tvSetVolume && window.__tvSetVolume(0);",
+                    null,
+                )
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                label.text = getString(R.string.player_volume, progress)
+                if (fromUser) {
+                    webView.evaluateJavascript(
+                        "window.__tvSetVolume && window.__tvSetVolume($progress);",
+                        null,
+                    )
+                }
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar) = Unit
+        })
+
+        dialog.setOnShowListener { seekBar.requestFocus() }
+        dialog.show()
     }
 
     /* ---------- Обновления (FR-5) ---------- */

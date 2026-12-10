@@ -17,6 +17,7 @@ class WebBridge(
     private val onFullscreenToggle: () -> Unit,
     private val onFullscreenState: (Boolean) -> Unit,
     private val onProgress: (JSONObject) -> Unit,
+    private val onFocusMenu: () -> Unit,
 ) {
     private val allowedOrigins = origins
 
@@ -48,6 +49,7 @@ class WebBridge(
                 webView.post { onFullscreenState(fullscreen) }
             }
             "progress" -> webView.post { onProgress(json) }
+            "focusMenu" -> webView.post { onFocusMenu() }
         }
     }
 

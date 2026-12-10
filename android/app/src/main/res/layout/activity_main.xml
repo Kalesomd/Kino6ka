@@ -146,6 +146,11 @@
                         style="@style/DrawerItem" />
 
                     <TextView
+                        android:id="@+id/drawer_player"
+                        style="@style/DrawerItem"
+                        android:text="@string/menu_player" />
+
+                    <TextView
                         android:id="@+id/drawer_refresh"
                         style="@style/DrawerItem"
                         android:text="@string/menu_refresh" />
@@ -182,8 +187,10 @@
         android:layout_margin="12dp"
         android:background="@drawable/bg_menu_button"
         android:contentDescription="@string/menu_open"
+        android:defaultFocusHighlightEnabled="false"
         android:padding="13dp"
         android:scaleType="centerInside"
-        android:src="@drawable/ic_menu" />
+        android:src="@drawable/ic_menu"
+        tools:targetApi="o" />
 
 </FrameLayout>
