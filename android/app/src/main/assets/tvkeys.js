@@ -483,8 +483,28 @@
     markFullscreenControl(player, playerRect);
     markVolumeControls(player, playerRect);
     markTimeElements(player, playerRect);
+    shortenSeekBar(player);
     updateTimeBadge();
     updateCenterPlay();
+  }
+
+  // Чуть укорачиваем штатную шкалу перемотки, чтобы справа оставалось
+  // место для времени; центр шкалы сохраняется.
+  var seekOriginalWidth = 0;
+
+  function shortenSeekBar(player) {
+    var seek = player.querySelector('[data-tv-seek]');
+    if (!seek) return;
+    var width = parseFloat(seek.style.width);
+    if (!isFinite(width) || width <= 0) width = seek.getBoundingClientRect().width;
+    if (!isFinite(width) || width <= 0) return;
+    if (width > seekOriginalWidth) seekOriginalWidth = width;
+    var targetWidth = Math.round(seekOriginalWidth * 0.8);
+    if (Math.abs(width - targetWidth) <= 1) return;
+    var left = parseFloat(seek.style.left);
+    if (!isFinite(left)) left = 0;
+    seek.style.width = targetWidth + 'px';
+    seek.style.left = (left + (width - targetWidth) / 2) + 'px';
   }
 
   function markFullscreenControl(player, playerRect) {
@@ -602,7 +622,7 @@
     badge = document.createElement('div');
     badge.id = 'tv-time-badge';
     badge.className = 'tv-show';
-    badge.style.cssText = 'position:absolute;right:10px;top:10px;z-index:2147483000;' +
+    badge.style.cssText = 'position:absolute;right:8px;bottom:48px;z-index:2147483000;' +
       'background:rgba(0,0,0,.6);color:#fff;font:13px/1.4 sans-serif;padding:2px 8px;' +
       'border-radius:4px;pointer-events:none;display:none;white-space:nowrap;';
     host.appendChild(badge);
@@ -615,11 +635,14 @@
     var badge = ensureTimeBadge();
     if (!badge) return;
     var video = findVideo();
-    if (!video || !isFinite(video.duration) || video.duration <= 0) {
+    if (!video) {
       badge.style.display = 'none';
       return;
     }
-    badge.textContent = formatClock(video.currentTime) + ' / ' + formatClock(video.duration);
+    var duration = (isFinite(video.duration) && video.duration > 0)
+      ? formatClock(video.duration)
+      : '--:--';
+    badge.textContent = formatClock(video.currentTime) + ' / ' + duration;
     badge.style.display = 'block';
     // Периодически обновляем пометки: PlayerJS перерисовывает время,
     // а на тач-устройствах enhance вызывается реже.

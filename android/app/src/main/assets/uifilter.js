@@ -29,6 +29,8 @@
       // touch-вёрстка сайта резервирует 250px под фиксированную шапку
       // (body.active-brand.pp), хотя шапка остаётся в потоке — убираем до первого кадра.
       + 'body{padding-top:0!important;}'
+      // Оценка фильма под плеером не нужна.
+      + '.b-post__rating_table{display:none!important;}'
       + (EXTRA_CSS.length ? EXTRA_CSS.join('\n') : '');
     (document.head || root).appendChild(style);
   }

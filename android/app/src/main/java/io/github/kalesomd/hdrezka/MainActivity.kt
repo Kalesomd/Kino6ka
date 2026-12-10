@@ -18,6 +18,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -33,6 +34,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -257,8 +259,10 @@ class MainActivity : AppCompatActivity() {
         if (errorView.isVisible) return super.dispatchKeyEvent(event)
         // В открытом меню фокус ходит по пунктам детерминированно.
         if (drawerOpen) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK && settingsOpen) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && settingsOpen &&
+                    event.repeatCount == 0
+                ) {
                     showMainSection()
                     return true
                 }
@@ -275,7 +279,9 @@ class MainActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_NUMPAD_ENTER,
                     -> {
-                        drawerItems.getOrNull(drawerIndex)?.performClick()
+                        if (event.repeatCount == 0) {
+                            drawerItems.getOrNull(drawerIndex)?.performClick()
+                        }
                         return true
                     }
                 }
@@ -287,7 +293,7 @@ class MainActivity : AppCompatActivity() {
         // возвращает фокус в страницу — на пультах без кнопки «Настройки»
         // это единственный вход в меню, и из него нужно уметь выйти.
         if (menuButton.hasFocus()) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            if (event.action == KeyEvent.ACTION_DOWN &&
                 event.keyCode in intArrayOf(
                     KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_DPAD_LEFT,
@@ -1124,9 +1130,9 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.player_volume, volume),
                 getString(R.string.player_fullscreen),
             )
-            AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.player_title)
-                .setItems(labels) { _, which ->
+                .setAdapter(tvAdapter(labels)) { _, which ->
                     when (which) {
                         0 -> showSeekDialog(position, duration)
                         1 -> showTranslatorDialog(translators)
@@ -1207,10 +1213,10 @@ class MainActivity : AppCompatActivity() {
             labels.add(if (item.optBoolean("active", false)) "• $label" else label)
             ids.add(item.optString("id"))
         }
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.player_translator_title)
-            .setItems(labels.toTypedArray()) { _, which ->
-                val id = ids.getOrNull(which) ?: return@setItems
+            .setAdapter(tvAdapter(labels.toTypedArray())) { _, which ->
+                val id = ids.getOrNull(which) ?: return@setAdapter
                 webView.evaluateJavascript(
                     "window.__tvSetTranslator && window.__tvSetTranslator(${JSONObject.quote(id)});",
                     null,
@@ -1226,9 +1232,9 @@ class MainActivity : AppCompatActivity() {
         val labels = qualities.map {
             if (it.equals(currentQuality, ignoreCase = true)) "• $it" else it
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.player_quality_title)
-            .setItems(labels) { _, which ->
+            .setAdapter(tvAdapter(labels)) { _, which ->
                 val quality = qualities[which]
                 webView.evaluateJavascript(
                     "window.__tvSetQuality && window.__tvSetQuality(${JSONObject.quote(quality)});",
@@ -1415,6 +1421,18 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.exit_hint, Toast.LENGTH_SHORT).show()
         }
     }
+
+    private fun tvAdapter(labels: Array<String>): ArrayAdapter<String> =
+        object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val view = super.getView(position, convertView, parent)
+                (view as TextView).apply {
+                    textSize = 20f
+                    setPadding(48, 24, 48, 24)
+                }
+                return view
+            }
+        }
 
     private fun applyJsSettings() {
         webView.evaluateJavascript(
