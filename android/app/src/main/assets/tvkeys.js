@@ -7,7 +7,7 @@
   var STATE_PREFIX = 'tv:state:v1:';
   var STATE_TTL_MS = 6 * 60 * 60 * 1000;
   var TITLE = CONFIG.titleFocus || '#player';
-  var TITLE_PAGE = /^\/(films|series|cartoons|animation|documentaries)\//;
+  var TITLE_PAGE = /^\/(films|series|cartoons|animation|documentaries)\/.*\/\d+-[^/]+\.html$/;
 
   var cueScale = typeof CONFIG.subtitleScale === 'number' ? CONFIG.subtitleScale : 100;
   var saveTimer = 0;
@@ -481,30 +481,12 @@
     }
 
     markFullscreenControl(player, playerRect);
+    markCcControl(player, playerRect);
     markVolumeControls(player, playerRect);
+    markPlayButton(player, playerRect);
     markTimeElements(player, playerRect);
-    shortenSeekBar(player);
     updateTimeBadge();
     updateCenterPlay();
-  }
-
-  // Чуть укорачиваем штатную шкалу перемотки, чтобы справа оставалось
-  // место для времени; центр шкалы сохраняется.
-  var seekOriginalWidth = 0;
-
-  function shortenSeekBar(player) {
-    var seek = player.querySelector('[data-tv-seek]');
-    if (!seek) return;
-    var width = parseFloat(seek.style.width);
-    if (!isFinite(width) || width <= 0) width = seek.getBoundingClientRect().width;
-    if (!isFinite(width) || width <= 0) return;
-    if (width > seekOriginalWidth) seekOriginalWidth = width;
-    var targetWidth = Math.round(seekOriginalWidth * 0.8);
-    if (Math.abs(width - targetWidth) <= 1) return;
-    var left = parseFloat(seek.style.left);
-    if (!isFinite(left)) left = 0;
-    seek.style.width = targetWidth + 'px';
-    seek.style.left = (left + (width - targetWidth) / 2) + 'px';
   }
 
   function markFullscreenControl(player, playerRect) {
@@ -559,12 +541,15 @@
       var el = nodes[i];
       if (el.getAttribute('data-tv-control') !== '1') continue;
       if (el.getAttribute('data-tv-volume')) continue;
-      if (el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen')) continue;
+      if (el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen') ||
+          el.getAttribute('data-tv-cc')) continue;
       var rect = el.getBoundingClientRect();
       if (rect.width < 8 || rect.width > 60 || rect.height > 60) continue;
       if (rect.top < playerRect.top + playerRect.height * 0.6) continue;
       if ((el.innerText || '').trim()) continue;
       if (rect.left <= seekRect.right - 4) continue;
+      // Иконку субтитров (CC) в громкость не берём — у неё свой диалог.
+      if (el.querySelector && el.querySelector('[class*="cc"]')) continue;
       items.push({ el: el, rect: rect });
     }
     items.sort(function (a, b) { return a.rect.left - b.rect.left; });
@@ -574,6 +559,55 @@
       items[j].el.setAttribute('data-tv-volume', '1');
       prevRight = items[j].rect.right;
     }
+  }
+
+  // Субтитры (CC): у PlayerJS иконка cc — соседний оверлей рядом
+  // с кликабельным контролом. Находим контрол, накрывающий центр иконки.
+  // Меню субтитров на маленьких экранах обрезается контейнером плеера,
+  // поэтому выбор дорожки делаем нативным диалогом (subtitlesMenu).
+  function markCcControl(player, playerRect) {
+    var stale = player.querySelectorAll('[data-tv-cc]');
+    for (var s = 0; s < stale.length; s++) stale[s].removeAttribute('data-tv-cc');
+    var icons = player.querySelectorAll('[class*="cc_icon"]');
+    for (var i = 0; i < icons.length; i++) {
+      var ir = icons[i].getBoundingClientRect();
+      if (ir.width < 3 || ir.height < 3) continue;
+      var ix = ir.left + ir.width / 2;
+      var iy = ir.top + ir.height / 2;
+      if (iy < playerRect.top + playerRect.height * 0.6) continue;
+      var ctrls = player.querySelectorAll('[data-tv-control]');
+      for (var j = 0; j < ctrls.length; j++) {
+        var el = ctrls[j];
+        if (el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen') ||
+            el.getAttribute('data-tv-seek')) continue;
+        var r = el.getBoundingClientRect();
+        if (ix >= r.left && ix <= r.right && iy >= r.top && iy <= r.bottom) {
+          el.setAttribute('data-tv-cc', '1');
+          return;
+        }
+      }
+    }
+    // Если иконки нет, кнопки CC у этого потока нет — ничего не метим:
+    // позиционный fallback ошибочно пометил бы громкость.
+  }
+
+  // Кнопка play слева внизу — помечаем для увеличенной зоны касания.
+  function markPlayButton(player, playerRect) {
+    var nodes = player.getElementsByTagName('*');
+    var best = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-control') !== '1') continue;
+      if (el.getAttribute('data-tv-seek') || el.getAttribute('data-tv-volume') ||
+          el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen') ||
+          el.getAttribute('data-tv-cc')) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.width < 8 || rect.width > 60 || rect.height > 60) continue;
+      if (rect.top < playerRect.top + playerRect.height * 0.6) continue;
+      if ((el.innerText || '').trim()) continue;
+      if (!best || rect.left < best.left) best = { el: el, left: rect.left };
+    }
+    if (best) best.el.setAttribute('data-tv-playbtn', '1');
   }
 
   // PlayerJS рисует текущее время и длительность двумя absolute-блоками,
@@ -823,14 +857,147 @@
       /* ignore */
     }
     var video = findVideo();
+    var subtitles = [];
+    try {
+      // PlayerJS держит субтитры не в textTracks, а в своём меню настроек —
+      // список собирает prepareSubtitles() и кладёт в кэш.
+      for (var si = 0; si < subtitleItemsCache.length; si++) {
+        subtitles.push({
+          label: subtitleItemsCache[si].label,
+          showing: !!subtitleItemsCache[si].active
+        });
+      }
+      if (!subtitles.length && video && video.textTracks) {
+        for (var ti = 0; ti < video.textTracks.length; ti++) {
+          if (video.textTracks[ti].kind && video.textTracks[ti].kind !== 'subtitles' &&
+              video.textTracks[ti].kind !== 'captions') continue;
+          subtitles.push({
+            label: video.textTracks[ti].label || video.textTracks[ti].language ||
+              ('Дорожка ' + (ti + 1)),
+            showing: video.textTracks[ti].mode === 'showing'
+          });
+        }
+      }
+    } catch (e) {
+      /* ignore */
+    }
     return {
       translators: translators,
       quality: quality,
       volume: video ? Math.round((video.volume || 0) * 100) : 0,
       muted: video ? !!video.muted : false,
       position: video ? Math.max(0, Math.round(video.currentTime || 0)) : 0,
-      duration: video && isFinite(video.duration) ? Math.max(0, Math.round(video.duration)) : 0
+      duration: video && isFinite(video.duration) ? Math.max(0, Math.round(video.duration)) : 0,
+      subtitles: subtitles
     };
+  }
+
+  // Субтитры PlayerJS живут в его меню настроек (gear → Субтитры),
+  // а не в video.textTracks. Открываем это подменю программно,
+  // собираем пункты и уже по ним строим нативный диалог.
+  var subtitleItemsCache = [];
+
+  function clickGearControl() {
+    var gear = document.querySelector('[data-tv-gear]');
+    if (!gear) return false;
+    window.__tvGearClickSkip = true;
+    clickPlayerControl(gear);
+    window.__tvGearClickSkip = false;
+    return true;
+  }
+
+  function findSettingsRow(prefix) {
+    var rows = document.querySelectorAll('#player [data-tv-control]');
+    for (var i = 0; i < rows.length; i++) {
+      var t = (rows[i].innerText || '').replace(/\s+/g, ' ').trim();
+      if (t.indexOf(prefix) === 0) return rows[i];
+    }
+    return null;
+  }
+
+  function collectSubtitleItems() {
+    var items = [];
+    var seen = {};
+    var all = document.querySelectorAll('#player *');
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      var t = (e.innerText || '').replace(/\s+/g, ' ').trim();
+      if (t !== 'Русский' && t !== 'откл.') continue;
+      var r = e.getBoundingClientRect();
+      if (r.width < 150 || r.height < 10) continue;
+      if (seen[t]) continue;
+      seen[t] = 1;
+      var cls = (e.className && e.className.toString) ? e.className.toString() : '';
+      items.push({ label: t, active: cls.indexOf('pjs-cdnplayer-active-menu') >= 0 });
+    }
+    return items;
+  }
+
+  // Выбор пункта субтитров: label — точный текст пункта меню PlayerJS
+  // («Русский», «откл.» и т.п.), либо индекс для textTracks.
+  function setSubtitle(label) {
+    var video = findVideo();
+    if (video && video.textTracks && video.textTracks.length &&
+        typeof label === 'number') {
+      try {
+        for (var i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].mode = i === label ? 'showing' : 'hidden';
+        }
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    if (!clickGearControl()) return false;
+    window.setTimeout(function () {
+      var row = findSettingsRow('Субтитры');
+      if (!row) { clickGearControl(); return; }
+      clickPlayerControl(row);
+      window.setTimeout(function () {
+        var all = document.querySelectorAll('#player *');
+        var best = null;
+        for (var j = 0; j < all.length; j++) {
+          var e = all[j];
+          if ((e.innerText || '').replace(/\s+/g, ' ').trim() !== label) continue;
+          var r = e.getBoundingClientRect();
+          if (r.width < 30) continue;
+          if (!best || r.width > best.w) best = { el: e, w: r.width };
+        }
+        if (best) clickPlayerControl(best.el);
+        else clickGearControl();
+        showOsd(label === 'откл.' ? 'Субтитры выключены' : 'Субтитры: ' + label);
+      }, 650);
+    }, 700);
+    return true;
+  }
+
+  // Открывает подменю субтитров PlayerJS, собирает пункты в кэш,
+  // закрывает меню и просит Kotlin показать нативный диалог.
+  function prepareSubtitles() {
+    wakePlayerControls();
+    window.setTimeout(function () {
+      enhancePlayerControls();
+      if (!clickGearControl()) {
+        postHostMessage({ type: 'subtitlesMenu' });
+        return;
+      }
+      window.setTimeout(function () {
+        var row = findSettingsRow('Субтитры');
+        if (!row) {
+          clickGearControl();
+          postHostMessage({ type: 'subtitlesMenu' });
+          return;
+        }
+        clickPlayerControl(row);
+        window.setTimeout(function () {
+          subtitleItemsCache = collectSubtitleItems();
+          clickGearControl();
+          window.setTimeout(function () {
+            postHostMessage({ type: 'subtitlesMenu' });
+          }, 300);
+        }, 650);
+      }, 700);
+    }, 250);
   }
 
   function setTranslator(id) {
@@ -1364,6 +1531,13 @@
       return 'clicked';
     }
 
+    if (el.getAttribute && el.getAttribute('data-tv-cc')) {
+      // Меню субтитров PlayerJS на маленьких экранах обрезается —
+      // открываем нативный диалог выбора дорожки.
+      postHostMessage({ type: 'prepareSubtitles' });
+      return 'clicked';
+    }
+
     if (el.getAttribute && el.getAttribute('data-tv-volume')) {
       toggleMute();
       return 'clicked';
@@ -1414,6 +1588,17 @@
       // Время PlayerJS накладывается само на себя — показываем своё.
       + 'html body #player [data-tv-time]{display:none!important;}'
       + 'html body #player [data-tv-center-play]{display:none!important;}'
+      // Расширенные зоны касания кнопок панели (визуальный размер не меняем):
+      // псевдо-элемент расширяет хит-область вверх/вниз, соседи по горизонтали не страдают.
+      + 'html body #player [data-tv-gear]::after,html body #player [data-tv-fullscreen]::after,'
+      + 'html body #player [data-tv-volume]::after,html body #player [data-tv-cc]::after,'
+      + 'html body #player [data-tv-playbtn]::after{content:"";position:absolute;left:-3px;right:-3px;top:-8px;bottom:-8px;}'
+      + 'html body #player [data-tv-seek]{height:26px!important;}'
+      + 'html body #player [data-tv-volume]{min-height:36px!important;}'
+      // Подменю плеера (субтитры/качество) на маленьких экранах не должны
+      // обрезаться контейнером: пункты ниже края остаются видимыми и нажимаемыми.
+      + 'html body #oframecdnplayer{overflow:visible!important;}'
+      + 'html body #cdnplayer_settings{overflow:visible!important;height:auto!important;}'
       // Карточки видео (карусель и списки): вместо рамки вокруг текста —
       // оранжевые полосы сверху и снизу постера.
       + 'html body.tv-dpad .b-content__inline_item{position:relative!important;}'
@@ -1450,7 +1635,13 @@
       + 'body.tv-touch .b-content__main_filters{height:auto!important;line-height:1.3!important;}'
       + 'body.tv-touch .b-tophead__login,body.tv-touch .b-tophead__register_page{padding:' + loginPad + 'px 6px!important;}'
       + 'body.tv-touch .b-search__submit{min-width:' + submit + 'px!important;height:' + submit + 'px!important;}'
-      + 'body.tv-touch .b-newest_slider .cntrl{width:' + control + 'px!important;}';
+      + 'body.tv-touch .b-newest_slider .cntrl{width:' + control + 'px!important;}'
+      // Переводы, серии и ссылки описания — выше и удобнее для пальца.
+      + 'body.tv-touch .b-translator__item{min-height:44px!important;}'
+      + 'body.tv-touch .b-simple_episode__item{min-height:44px!important;}'
+      + 'body.tv-touch .b-post__info a{display:inline-block!important;padding:9px 6px!important;}'
+      + 'body.tv-touch .b-post__info{font-size:13px!important;line-height:1.5!important;}'
+      + 'body.tv-touch .b-content__inline_item .misc{font-size:12.5px!important;line-height:1.4!important;}';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -1849,11 +2040,44 @@
     if (window.__tvGearClickSkip) return;
     if (Date.now() - lastTouchAt > 800) return;
     var target = event.target;
-    if (!target || !target.closest || !target.closest('[data-tv-gear]')) return;
+    if (!target || !target.closest) return;
+    var menuType = null;
+    if (target.closest('[data-tv-gear]')) menuType = 'playerMenu';
+    else if (target.closest('[data-tv-cc]')) menuType = 'prepareSubtitles';
+    if (!menuType) return;
     event.preventDefault();
     event.stopPropagation();
-    postHostMessage({ type: 'playerMenu' });
+    postHostMessage({ type: menuType });
   }, true);
+
+  // Свайп по карусели новинок: штатная навигация сайта работает
+  // от мыши/стрелок, касанием ленту двигаем сами.
+  var sliderTouchStart = null;
+  document.addEventListener('touchstart', function (event) {
+    sliderTouchStart = null;
+    if (!event.touches || event.touches.length !== 1) return;
+    var target = event.target;
+    var slider = target && target.closest ? target.closest('.b-newest_slider') : null;
+    if (!slider) return;
+    sliderTouchStart = {
+      x: event.touches[0].clientX,
+      y: event.touches[0].clientY,
+      slider: slider
+    };
+  }, true);
+  document.addEventListener('touchend', function (event) {
+    var start = sliderTouchStart;
+    sliderTouchStart = null;
+    if (!start || !event.changedTouches || event.changedTouches.length !== 1) return;
+    var touch = event.changedTouches[0];
+    var dx = touch.clientX - start.x;
+    var dy = touch.clientY - start.y;
+    if (Math.abs(dx) <= 60 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+    var arrow = start.slider.querySelector(dx < 0 ? '.cntrl.next' : '.cntrl.prev');
+    if (!arrow) return;
+    if (event.cancelable) event.preventDefault();
+    try { arrow.click(); } catch (e) { /* ignore */ }
+  }, { capture: true, passive: false });
 
   document.addEventListener('click', function (event) {
     var target = event.target;
@@ -1924,6 +2148,8 @@
   window.__tvSetQuality = setQuality;
   window.__tvSeekTo = seekTo;
   window.__tvSearch = tvSearch;
+  window.__tvSetSubtitle = setSubtitle;
+  window.__tvPrepareSubtitles = prepareSubtitles;
 
   ensureFocusStyle();
   ensureTouchStyle();

@@ -31,6 +31,13 @@
       + 'body{padding-top:0!important;}'
       // Оценка фильма под плеером не нужна.
       + '.b-post__rating_table{display:none!important;}'
+      // Текст в поле поиска не должен залезать под иконку лупы.
+      + '#search-field{padding-left:38px!important;}'
+      // Вход на маленьких экранах целиком не помещается — карточка
+      // прокручивается внутри попапа и чуть уменьшена по высоте.
+      + '#login-popup{max-height:94vh!important;overflow-y:auto!important;}'
+      + '#ps-overlay-wrap{overflow-y:auto!important;}'
+      + '@media (max-height:620px){.card{transform:scale(.85)!important;transform-origin:top center!important;}}'
       + (EXTRA_CSS.length ? EXTRA_CSS.join('\n') : '');
     (document.head || root).appendChild(style);
   }

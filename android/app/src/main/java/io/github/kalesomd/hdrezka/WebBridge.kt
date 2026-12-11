@@ -20,6 +20,8 @@ class WebBridge(
     private val onFocusMenu: () -> Unit,
     private val onPlayerMenu: () -> Unit,
     private val onSeekDialog: () -> Unit,
+    private val onSubtitlesMenu: () -> Unit,
+    private val onPrepareSubtitles: () -> Unit,
     private val onEditableFocus: (Boolean) -> Unit,
 ) {
     private val allowedOrigins = origins
@@ -55,6 +57,8 @@ class WebBridge(
             "focusMenu" -> webView.post { onFocusMenu() }
             "playerMenu" -> webView.post { onPlayerMenu() }
             "seekDialog" -> webView.post { onSeekDialog() }
+            "subtitlesMenu" -> webView.post { onSubtitlesMenu() }
+            "prepareSubtitles" -> webView.post { onPrepareSubtitles() }
             "editable" -> {
                 val value = json.optBoolean("value", false)
                 webView.post { onEditableFocus(value) }

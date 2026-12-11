@@ -181,6 +181,13 @@ class MainActivity : AppCompatActivity() {
             onFocusMenu = { focusMenuButton() },
             onPlayerMenu = { showPlayerDialog() },
             onSeekDialog = { openSeekDialog() },
+            onSubtitlesMenu = { showSubtitlesDialog() },
+            onPrepareSubtitles = {
+                webView.evaluateJavascript(
+                    "window.__tvPrepareSubtitles && window.__tvPrepareSubtitles();",
+                    null,
+                )
+            },
             onEditableFocus = { focused -> editableFocused = focused },
         )
         webBridge.install()
@@ -1095,7 +1102,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun isTitlePage(): Boolean {
         val path = Uri.parse(webView.url ?: return false).path ?: return false
-        return Regex("^/(films|series|cartoons|animation|documentaries)/")
+        // Страница фильма/сериала, а не список каталога (/films/, жанры, /page/N/).
+        return Regex("^/(films|series|cartoons|animation|documentaries)/(.*/)?\\d+-[^/]+\\.html$")
             .containsMatchIn(path)
     }
 
@@ -1137,6 +1145,7 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.player_translator, activeTranslator),
                 getString(R.string.player_quality, quality),
                 getString(R.string.player_volume, volume),
+                getString(R.string.player_subtitles_title),
                 getString(R.string.player_fullscreen),
             )
             val dialog = MaterialAlertDialogBuilder(this)
@@ -1147,7 +1156,11 @@ class MainActivity : AppCompatActivity() {
                         1 -> showTranslatorDialog(translators)
                         2 -> showQualityDialog(quality)
                         3 -> showVolumeDialog(volume)
-                        4 -> toggleFullscreenFromPage()
+                        4 -> webView.evaluateJavascript(
+                            "window.__tvPrepareSubtitles && window.__tvPrepareSubtitles();",
+                            null,
+                        )
+                        5 -> toggleFullscreenFromPage()
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -1328,6 +1341,52 @@ class MainActivity : AppCompatActivity() {
 
         dialog.setOnShowListener { seekBar.requestFocus() }
         dialog.show()
+    }
+
+    private fun showSubtitlesDialog() {
+        webView.evaluateJavascript(
+            "(window.__tvPlayerInfo && window.__tvPlayerInfo()) || null",
+        ) { result ->
+            val info = runCatching { JSONObject(result) }.getOrNull()
+                ?: return@evaluateJavascript
+            val tracks = info.optJSONArray("subtitles") ?: JSONArray()
+            val labels = ArrayList<String>()
+            val values = ArrayList<String>()
+            var showingIndex = -1
+            for (i in 0 until tracks.length()) {
+                val track = tracks.optJSONObject(i) ?: continue
+                val label = track.optString("label").ifBlank { continue }
+                val showing = track.optBoolean("showing", false)
+                if (showing) showingIndex = i
+                values.add(label)
+                val display = if (label == "откл.") {
+                    getString(R.string.player_subtitles_off)
+                } else {
+                    label
+                }
+                labels.add(if (showing) "• $display" else display)
+            }
+            if (labels.isEmpty()) {
+                labels.add(getString(R.string.player_subtitles_off))
+                values.add("откл.")
+            }
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.player_subtitles_title)
+                .setAdapter(tvAdapter(labels.toTypedArray())) { _, which ->
+                    val label = values.getOrNull(which) ?: return@setAdapter
+                    webView.evaluateJavascript(
+                        "window.__tvSetSubtitle && window.__tvSetSubtitle(${JSONObject.quote(label)});",
+                        null,
+                    )
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .create()
+            dialog.setOnShowListener {
+                dialog.listView?.setSelection(if (showingIndex >= 0) showingIndex else 0)
+                dialog.listView?.requestFocus()
+            }
+            dialog.show()
+        }
     }
 
     /* ---------- Обновления (FR-5) ---------- */

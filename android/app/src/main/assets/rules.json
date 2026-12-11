@@ -31,12 +31,19 @@
       ]
     },
     "title": {
-      "match": "^/(films|series|cartoons|animation|documentaries)/",
+      "match": "^/(films|series|cartoons|animation|documentaries)/(.*/)?\\d+-[^/]+\\.html$",
       "keep": [
         "#top-head",
         ".b-content__main"
       ],
       "focus": "#player"
+    },
+    "catalog": {
+      "match": "^/(films|series|cartoons|animation|documentaries)(/.*)?$",
+      "keep": [
+        "#top-head",
+        ".b-content"
+      ]
     }
   },
   "keepAlways": [
