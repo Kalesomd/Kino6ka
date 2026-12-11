@@ -96,6 +96,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallFile: File? = null
     private var updateCheckInProgress = false
     private var editableFocused = false
+    private var playerDialogDepth = 0
 
     private val hasTouchscreen: Boolean by lazy {
         packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
@@ -123,10 +124,15 @@ class MainActivity : AppCompatActivity() {
     private var retryResetPending = false
     private var lastBackPressAt = 0L
 
-    private val tvKeysJs: String by lazy {
-        val source = assets.open(TV_KEYS_ASSET).bufferedReader().use { it.readText() }
-        "window.__tvSettings=${jsSettings()};window.__tvKeysSource=true;\n$source"
+    // Исходник tvkeys.js кэшируем, а __tvSettings собираем заново при каждой
+    // инъекции: иначе шаг перемотки и прочие настройки застревают на значении
+    // первого открытия (lazy-строка считалась один раз на Activity).
+    private val tvKeysSource: String by lazy {
+        assets.open(TV_KEYS_ASSET).bufferedReader().use { it.readText() }
     }
+
+    private fun tvKeysJs(): String =
+        "window.__tvSettings=${jsSettings()};window.__tvKeysSource=true;\n$tvKeysSource"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -210,7 +216,7 @@ class MainActivity : AppCompatActivity() {
                 webView.clearHistory()
             }
             if (!documentStartFilter) uiFilter.inject(webView)
-            webView.evaluateJavascript(tvKeysJs, null)
+            webView.evaluateJavascript(tvKeysJs(), null)
             applyJsSettings()
             applyPendingResume(url)
             updateResumeItem()
@@ -1109,16 +1115,42 @@ class MainActivity : AppCompatActivity() {
 
     /* ---------- Плеер: перевод, качество, громкость ---------- */
 
+    // Видео ставится на паузу под нативными диалогами плеера и
+    // возобновляется при закрытии последнего из них (вложенность меню).
+    private fun pausePlaybackForDialog() {
+        playerDialogDepth++
+        webView.evaluateJavascript(
+            "window.__tvPauseForDialog && window.__tvPauseForDialog()",
+            null,
+        )
+    }
+
+    private fun releasePlayerDialog() {
+        playerDialogDepth = (playerDialogDepth - 1).coerceAtLeast(0)
+        if (playerDialogDepth == 0) {
+            webView.evaluateJavascript(
+                "window.__tvResumeAfterDialog && window.__tvResumeAfterDialog()",
+                null,
+            )
+        }
+    }
+
+    private fun trackPlayerDialog(dialog: AlertDialog) {
+        dialog.setOnDismissListener { releasePlayerDialog() }
+    }
+
     private fun showPlayerDialog() {
         if (!isTitlePage()) {
             Toast.makeText(this, R.string.player_no_video, Toast.LENGTH_SHORT).show()
             return
         }
+        pausePlaybackForDialog()
         webView.evaluateJavascript(
             "(window.__tvPlayerInfo && window.__tvPlayerInfo()) || null",
         ) { result ->
             val info = runCatching { JSONObject(result) }.getOrNull()
             if (info == null) {
+                releasePlayerDialog()
                 Toast.makeText(this, R.string.player_no_video, Toast.LENGTH_SHORT).show()
                 return@evaluateJavascript
             }
@@ -1165,6 +1197,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .create()
+            trackPlayerDialog(dialog)
             dialog.setOnShowListener {
                 dialog.listView?.setSelection(0)
                 dialog.listView?.requestFocus()
@@ -1186,6 +1219,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSeekDialog(position: Int, duration: Int) {
+        pausePlaybackForDialog()
         val total = duration.coerceAtLeast(1)
         val density = resources.displayMetrics.density
         val padding = (24 * density).toInt()
@@ -1209,6 +1243,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(android.R.string.ok, null)
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        trackPlayerDialog(dialog)
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                 label.text = "${formatTime(progress)} / ${formatTime(total)}"
@@ -1232,6 +1267,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.player_no_video, Toast.LENGTH_SHORT).show()
             return
         }
+        pausePlaybackForDialog()
         val labels = ArrayList<String>()
         val ids = ArrayList<String>()
         for (i in 0 until translators.length()) {
@@ -1252,6 +1288,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        trackPlayerDialog(dialog)
         dialog.setOnShowListener {
             val active = ids.indices.firstOrNull { index ->
                 translators.optJSONObject(index)?.optBoolean("active", false) == true
@@ -1263,6 +1300,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showQualityDialog(currentQuality: String) {
+        pausePlaybackForDialog()
         val qualities = arrayOf("4K", "2K", "1080p Ultra", "1080p", "720p", "480p", "360p")
         val labels = qualities.map {
             if (it.equals(currentQuality, ignoreCase = true)) "• $it" else it
@@ -1279,6 +1317,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        trackPlayerDialog(dialog)
         dialog.setOnShowListener {
             val active = qualities.indexOfFirst {
                 it.equals(currentQuality, ignoreCase = true)
@@ -1290,6 +1329,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showVolumeDialog(volume: Int) {
+        pausePlaybackForDialog()
         val density = resources.displayMetrics.density
         val padding = (24 * density).toInt()
         val layout = LinearLayout(this).apply {
@@ -1323,6 +1363,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        trackPlayerDialog(dialog)
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
@@ -1349,6 +1390,7 @@ class MainActivity : AppCompatActivity() {
         ) { result ->
             val info = runCatching { JSONObject(result) }.getOrNull()
                 ?: return@evaluateJavascript
+            pausePlaybackForDialog()
             val tracks = info.optJSONArray("subtitles") ?: JSONArray()
             val labels = ArrayList<String>()
             val values = ArrayList<String>()
@@ -1381,6 +1423,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .create()
+            trackPlayerDialog(dialog)
             dialog.setOnShowListener {
                 dialog.listView?.setSelection(if (showingIndex >= 0) showingIndex else 0)
                 dialog.listView?.requestFocus()

@@ -892,6 +892,26 @@
     };
   }
 
+  // Пауза на время нативных диалогов плеера: иначе видео играет за меню
+  // и позиция «уплывает», пока пользователь читает пункты.
+  var dialogPausedUs = false;
+
+  function pauseForDialog() {
+    var video = findVideo();
+    if (!video || video.paused || video.ended) return '0';
+    pausePlayer();
+    dialogPausedUs = true;
+    return '1';
+  }
+
+  function resumeAfterDialog() {
+    if (!dialogPausedUs) return '0';
+    dialogPausedUs = false;
+    var video = findVideo();
+    if (video && video.paused && !video.ended) playPlayer();
+    return '1';
+  }
+
   // Субтитры PlayerJS живут в его меню настроек (gear → Субтитры),
   // а не в video.textTracks. Открываем это подменю программно,
   // собираем пункты и уже по ним строим нативный диалог.
@@ -1522,7 +1542,14 @@
     if (!el || el === document.body || el === document.documentElement) return 'none';
 
     if (isPlayerFocused(el)) {
-      playPlayer();
+      // OK на плеере — пауза/воспроизведение (на пульте Mi Box отдельной
+      // кнопки play/pause нет). Во время буферизации на старте не дёргаем.
+      var video = findVideo();
+      if (video && !video.paused && !video.ended) {
+        pausePlayer();
+      } else {
+        playPlayer();
+      }
       return 'clicked';
     }
 
@@ -1595,6 +1622,10 @@
       + 'html body #player [data-tv-playbtn]::after{content:"";position:absolute;left:-3px;right:-3px;top:-8px;bottom:-8px;}'
       + 'html body #player [data-tv-seek]{height:26px!important;}'
       + 'html body #player [data-tv-volume]{min-height:36px!important;}'
+      // Шестерёнка и fullscreen у PlayerJS стоят на 31px при ширине 35px —
+      // слегка раздвигаем, чтобы rect не перекрывались.
+      + 'html body #player [data-tv-gear]{margin-left:-2px!important;}'
+      + 'html body #player [data-tv-fullscreen]{margin-left:3px!important;}'
       // Подменю плеера (субтитры/качество) на маленьких экранах не должны
       // обрезаться контейнером: пункты ниже края остаются видимыми и нажимаемыми.
       + 'html body #oframecdnplayer{overflow:visible!important;}'
@@ -1669,6 +1700,9 @@
     if (!next) return;
     if (typeof next.subtitleScale === 'number' && next.subtitleScale > 0) {
       cueScale = next.subtitleScale;
+    }
+    if (typeof next.seekStep === 'number' && next.seekStep > 0) {
+      CONFIG.seekStep = next.seekStep;
     }
     if (typeof next.titleFocus === 'string' && next.titleFocus) {
       TITLE = next.titleFocus;
@@ -2150,6 +2184,8 @@
   window.__tvSearch = tvSearch;
   window.__tvSetSubtitle = setSubtitle;
   window.__tvPrepareSubtitles = prepareSubtitles;
+  window.__tvPauseForDialog = pauseForDialog;
+  window.__tvResumeAfterDialog = resumeAfterDialog;
 
   ensureFocusStyle();
   ensureTouchStyle();
