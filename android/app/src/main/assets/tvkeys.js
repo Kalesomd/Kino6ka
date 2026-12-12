@@ -551,6 +551,7 @@
     markCcControl(player, playerRect);
     markVolumeControls(player, playerRect);
     markPlayButton(player, playerRect);
+    centerPlayBackground(player);
     markTimeElements(player, playerRect);
     updateTimeBadge();
     updateCenterPlay();
@@ -675,6 +676,38 @@
       if (!best || rect.left < best.left) best = { el: el, left: rect.left };
     }
     if (best) best.el.setAttribute('data-tv-playbtn', '1');
+  }
+
+  // Фоновая подложка кнопки play у PlayerJS смещена относительно самой
+  // кнопки (иконка визуально не по центру подложки). Сдвигаем подложку
+  // так, чтобы её центр совпал с центром кнопки.
+  function centerPlayBackground(player) {
+    var btn = player.querySelector('[data-tv-playbtn]');
+    if (!btn) return;
+    var br = btn.getBoundingClientRect();
+    if (br.width < 5) return;
+    var bcx = br.left + br.width / 2;
+    var bcy = br.top + br.height / 2;
+    var nodes = player.getElementsByTagName('*');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el === btn || btn.contains(el) || el.contains(btn)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < 40 || r.width >= 120 || r.height < 20 || r.height > 60) continue;
+      if (r.left < br.left - 12 || r.left > br.left + 34) continue;
+      if (r.right < br.right || r.top > br.bottom || r.bottom < br.top) continue;
+      var bg = '';
+      try { bg = window.getComputedStyle(el).backgroundColor; } catch (e) { continue; }
+      if (bg.indexOf('23, 35, 34') === -1) continue;
+      var dx = bcx - (r.left + r.width / 2);
+      var dy = bcy - (r.top + r.height / 2);
+      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) return;
+      var left = parseFloat(el.style.left);
+      var top = parseFloat(el.style.top);
+      if (isFinite(left)) el.style.left = (left + dx) + 'px';
+      if (isFinite(top)) el.style.top = (top + dy) + 'px';
+      return;
+    }
   }
 
   // PlayerJS рисует текущее время и длительность двумя absolute-блоками,
@@ -1699,19 +1732,16 @@
       + 'html body #player [data-tv-center-play]{display:none!important;}'
       // Расширенные зоны касания кнопок панели (визуальный размер не меняем):
       // псевдо-элемент расширяет хит-область вверх/вниз, соседи по горизонтали не страдают.
+      // Шкале — только вертикальное расширение через ::after: менять её высоту
+      // нельзя, PlayerJS позиционирует заливку и ползунок от исходных 11px.
       + 'html body #player [data-tv-gear]::after,html body #player [data-tv-fullscreen]::after,'
       + 'html body #player [data-tv-volume]::after,html body #player [data-tv-cc]::after,'
       + 'html body #player [data-tv-playbtn]::after{content:"";position:absolute;left:-3px;right:-3px;top:-8px;bottom:-8px;}'
-      + 'html body #player [data-tv-seek]{height:26px!important;}'
-      + 'html body #player [data-tv-volume]{min-height:36px!important;}'
+      + 'html body #player [data-tv-seek]::after{content:"";position:absolute;left:0;right:0;top:-7px;bottom:-7px;}'
       // Шестерёнка и fullscreen у PlayerJS стоят на 31px при ширине 35px —
       // слегка раздвигаем, чтобы rect не перекрывались.
       + 'html body #player [data-tv-gear]{margin-left:-2px!important;}'
       + 'html body #player [data-tv-fullscreen]{margin-left:3px!important;}'
-      // Подменю плеера (субтитры/качество) на маленьких экранах не должны
-      // обрезаться контейнером: пункты ниже края остаются видимыми и нажимаемыми.
-      + 'html body #oframecdnplayer{overflow:visible!important;}'
-      + 'html body #cdnplayer_settings{overflow:visible!important;height:auto!important;}'
       // Карточки видео (карусель и списки): вместо рамки вокруг текста —
       // оранжевые полосы сверху и снизу постера.
       + 'html body.tv-dpad .b-content__inline_item{position:relative!important;}'
