@@ -26,9 +26,12 @@
       'html.tv-filter-on body *:not(.tv-show){display:none!important;}'
       + 'html.tv-filter-on body .tv-hidden{display:none!important;}'
       + 'body .tv-hidden{display:none!important;}'
-      // touch-вёрстка сайта резервирует 250px под фиксированную шапку
-      // (body.active-brand.pp), хотя шапка остаётся в потоке — убираем до первого кадра.
-      + 'body{padding-top:0!important;}'
+      // touch-вёрстка сайта резервирует 250/330px под фиксированную шапку
+      // (body.active-brand.pp / body.active-brand), хотя шапка остаётся
+      // в потоке — чёрная полоса сверху. Селекторы с html- префиксом дают
+      // большую специфичность, чем правила сайта, и выигрывают каскад.
+      + 'html body.active-brand.pp,html body.active-brand{padding-top:0!important;}'
+      + 'html body{padding-top:0!important;}'
       // Оценка фильма под плеером не нужна.
       + '.b-post__rating_table{display:none!important;}'
       // Текст в поле поиска не должен залезать под иконку лупы.
@@ -202,6 +205,11 @@
   }, true);
 
   /* ---------- Запуск ---------- */
+
+  // Стиль ставим сразу при выполнении скрипта (document start), не дожидаясь
+  // DOMContentLoaded: иначе сайт успевает применить свой padding-top:250px,
+  // и чёрная полоса мигает при загрузке каждой страницы.
+  try { installStyle(); } catch (e) { /* ignore */ }
 
   function start() {
     try {
