@@ -143,9 +143,50 @@
     return true;
   }
 
+  // Ближайший фокусируемый элемент страницы ниже плеера (переводы, серии,
+  // описание) — нужен, чтобы фокус не запирался в цикле плеер↔меню.
+  function pickBelowPlayer(player) {
+    if (!player) return null;
+    var pr = player.getBoundingClientRect();
+    var centerY = pr.top + pr.height / 2;
+    var centerX = pr.left + pr.width / 2;
+    var items = focusables();
+    var best = null;
+    var bestScore = Infinity;
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      if (el === player || player.contains(el)) continue;
+      var m = metrics(el);
+      var forward = m.cy - centerY;
+      if (forward < 8) continue;
+      var score = forward + Math.abs(m.cx - centerX) * 0.5;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function focusFirstVisibleControl(player) {
+    var items = controlItems();
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].getAttribute && items[i].getAttribute('data-tv-playbtn') &&
+          isVisible(items[i])) return items[i];
+    }
+    for (var j = 0; j < items.length; j++) {
+      if (isVisible(items[j])) return items[j];
+    }
+    return null;
+  }
+
+  var navSeq = 0;
+
   function nav(direction) {
     markDpad();
     window.__tvUserNavigated = true;
+    navSeq++;
+    enhanceTitleControls();
 
     var active = document.activeElement;
     var player = playerElement();
@@ -156,28 +197,40 @@
         media('seek', direction === 'right' ? step : -step);
         return true;
       }
-      if (direction === 'up') {
-        // Вверх с плеера — нативное меню (в т.ч. настройки на пультах
-        // без отдельной кнопки). Вниз открывает панель управления.
-        window.__tvLastFocus = active;
-        try {
-          window.tvHost.postMessage(JSON.stringify({ type: 'focusMenu' }));
-        } catch (e) {
-          /* ignore */
-        }
-        return true;
-      }
+      // UP с плеера НЕ ведёт сразу в иконку меню: над плеером лежат
+      // переводы и описание, и именно туда должен идти фокус.
+      // Иконка меню достигается продолжением UP уже на самом верху
+      // страницы (см. atTop ниже) или клавишей MENU.
       if (direction === 'down') {
         try { player.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
         wakePlayerControls();
-        window.setTimeout(function () {
+        // На медленных приставках панель появляется не сразу: повторяем
+        // попытку фокуса, пока панель не станет видимой. Если так и не
+        // появилась — уходим к контенту ниже, а не запираем фокус в плеере.
+        var mySeq = navSeq;
+        var attempts = 0;
+        var tryFocusPanel = function () {
+          if (mySeq !== navSeq) return;
+          wakePlayerControls();
           enhancePlayerControls();
-          var first = player.querySelector('[data-tv-control]');
+          var first = focusFirstVisibleControl(player);
           if (first) {
             focusElement(first);
             try { first.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* ignore */ }
+            return;
           }
-        }, 260);
+          attempts++;
+          if (attempts <= 12) {
+            window.setTimeout(tryFocusPanel, 150);
+            return;
+          }
+          var below = pickBelowPlayer(player);
+          if (below) {
+            focusElement(below);
+            try { below.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
+          }
+        };
+        window.setTimeout(tryFocusPanel, 200);
         return true;
       }
     }
@@ -231,7 +284,7 @@
           nextLeft = sr.left;
         }
       }
-      focusElement(nextControl || player);
+      focusElement(nextControl || pickBelowPlayer(player) || player);
       return true;
     }
     if (activeControl && active.getAttribute('data-tv-seek') && direction === 'up') {
@@ -261,7 +314,7 @@
           afterLeft = vr.left;
         }
       }
-      focusElement(afterVolume || player);
+      focusElement(afterVolume || pickBelowPlayer(player) || player);
       return true;
     }
 
@@ -286,7 +339,21 @@
         }
       }
       target = pick(direction, controlItems());
-      if (!target) return false;
+      if (!target) {
+        // Ниже панели управления фокус уходит к контенту под плеером
+        // (переводы, описание), иначе он заперт в цикле плеер↔меню.
+        if (direction === 'down') {
+          var belowPanel = pickBelowPlayer(player);
+          if (belowPanel) {
+            focusElement(belowPanel);
+            try {
+              belowPanel.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+            } catch (e) { /* ignore */ }
+            return true;
+          }
+        }
+        return false;
+      }
     } else {
       target = pick(direction);
     }
@@ -1513,7 +1580,22 @@
     return true;
   }
 
+  function enhanceTitleControls() {
+    if (!TITLE_PAGE.test(location.pathname)) return;
+    // Сайт ставит переводам и сериям tabindex=-1: для мыши норм, а с пульта
+    // они недостижимы пространственной навигацией вообще. Делаем их
+    // обычными фокусируемыми элементами (клик по ним — штатный у сайта).
+    var selectors = ['.b-translator__item', '.b-simple_episode__item'];
+    for (var s = 0; s < selectors.length; s++) {
+      var nodes = document.querySelectorAll(selectors[s]);
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].tabIndex < 0) nodes[i].setAttribute('tabindex', '0');
+      }
+    }
+  }
+
   function enhancePlayer() {
+    enhanceTitleControls();
     var player = playerElement();
     if (!player) return;
     if (!player.hasAttribute('tabindex')) player.setAttribute('tabindex', '0');
