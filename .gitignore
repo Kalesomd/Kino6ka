@@ -2,6 +2,7 @@
 .DS_Store
 
 # ключи подписи и секреты: никогда в репозиторий
+/keys/
 *.jks
 *.keystore
 keystore.properties

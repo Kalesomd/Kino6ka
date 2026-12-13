@@ -48,7 +48,7 @@ HDrezka TV — это **тонкая нативная оболочка вокр�
 | Gradle | 9.4.1 |
 | Android Gradle Plugin | 9.2.1 |
 | Сборка release | R8 (`isMinifyEnabled`), `isShrinkResources` |
-| Подпись | собственный release-keystore вне репозитория |
+| Подпись | собственный release-keystore в папке `keys/` проекта (в `.gitignore`) |
 | Публикация | GitHub Releases (`app-release.apk`, `app-release.apk.sha256`) |
 | Версионирование | `versionCode = X*10000 + Y*100 + Z`, `versionName = X.Y.Z` |
 
@@ -120,7 +120,7 @@ JS-слой написан на чистом JavaScript без фреймвор�
 - Удалённые правила скачиваются только по HTTPS, с лимитом размера и
   необязательной проверкой SHA-256.
 - WebView debugging включается только в debug-сборке.
-- Release-keystore и `keystore.properties` не входят в репозиторий. С версии 1.0.15 ключ новый (прежний файл утрачен): установки ≤1.0.14 обновить поверх нельзя, требуется переустановка.
+- Release-keystore (папка `keys/` в корне проекта) и `keystore.properties` (`android/`) не входят в репозиторий — оба в `.gitignore`. С версии 1.0.15 ключ новый (прежний файл утрачен): установки ≤1.0.14 обновить поверх нельзя, требуется переустановка.
 
 ### 2.7 Тестирование и качество
 

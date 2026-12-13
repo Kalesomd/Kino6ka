@@ -123,7 +123,8 @@ gh release create vX.Y.Z --repo Kalesomd/Kino6ka \
 ```
 
 - `keystore.properties` (в `android/`, в `.gitignore`) указывает на release-keystore
-  вне репозитория. **Сделайте бэкап ключа и пароля** — без них обновления
+  в папке `keys/` в корне проекта (тоже в `.gitignore`, в репозиторий не попадает).
+  **Сделайте бэкап ключа и пароля** — без них обновления
   невозможны, потребуется переустановка.
 - Версия задаётся в `android/app/build.gradle.kts` (`versionCode` = X*10000+Y*100+Z,
   `versionName` = X.Y.Z).
