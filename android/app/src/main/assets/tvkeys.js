@@ -1228,6 +1228,70 @@
     }, 250);
   }
 
+  // Сайт рисует переводы/серии/сезоны то не-ссылками (span/li — выбор идёт
+  // AJAX-запросом на текущем зеркале), то ссылками <a href="...rezka-tv.org/...">.
+  // У ссылок обработчик сайта сознательно ничего не делает (условие
+  // tagName != 'a'), а переход на чужой домен блокирует NavigationGuard —
+  // «нажатие ни к чему не приводит» (сериал «Тело», «Дубляж официальный»).
+  // Тот же пункт, заменённый на span с теми же атрибутами, проходит проверку
+  // в обработчике сайта и переключается AJAX'ом без ухода с текущего зеркала.
+  function isSwitcherItem(el) {
+    if (!el || !el.classList) return false;
+    return el.classList.contains('b-translator__item') ||
+      el.classList.contains('b-simple_episode__item') ||
+      el.classList.contains('b-simple_season__item');
+  }
+
+  function asAjaxItem(el) {
+    if (!el || !isSwitcherItem(el)) return el;
+    if ((el.tagName || '').toLowerCase() !== 'a' || !el.parentNode) return el;
+    var wasFocused = document.activeElement === el;
+    var span = document.createElement('span');
+    for (var i = 0; i < el.attributes.length; i++) {
+      var attr = el.attributes[i];
+      if (attr.name === 'href') continue;
+      span.setAttribute(attr.name, attr.value);
+    }
+    span.innerHTML = el.innerHTML;
+    if (span.tabIndex < 0) span.setAttribute('tabindex', '0');
+    el.parentNode.replaceChild(span, el);
+    if (wasFocused) {
+      try { span.focus({ preventScroll: true }); } catch (e) {
+        try { span.focus(); } catch (e2) { /* ignore */ }
+      }
+    }
+    return span;
+  }
+
+  function clickAjaxItem(el) {
+    var item = asAjaxItem(el);
+    if (item && typeof item.click === 'function') item.click();
+    return item;
+  }
+
+  // Клик по переводу (тап или OK с пульта) — как нативный диалог: запоминаем
+  // позицию до смены потока и возвращаем её в новом. Серии/сезоны позицию
+  // не сохраняют — новая серия начинается с нуля.
+  function clickSwitcherItem(el) {
+    var isTranslator = !!(el && el.classList && el.classList.contains('b-translator__item'));
+    var inactive = !!(el && el.classList && !el.classList.contains('active') &&
+      !el.classList.contains('act') && !el.classList.contains('disabled'));
+    var video = isTranslator && inactive ? findVideo() : null;
+    var time = video ? video.currentTime : 0;
+    clickAjaxItem(el);
+    if (video) keepPlaybackPosition(time, true);
+    return el;
+  }
+
+  function switcherItemFrom(target) {
+    var el = target;
+    while (el && el !== document.body) {
+      if (isSwitcherItem(el)) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
   function setTranslator(id) {
     if (!RESUME.translator) return false;
     var attr = RESUME.translatorAttr || 'data-translator_id';
@@ -1236,7 +1300,7 @@
     if (!el.classList.contains('active') && !el.classList.contains('act')) {
       var video = findVideo();
       var time = video ? video.currentTime : 0;
-      try { el.click(); } catch (e) { return false; }
+      try { clickAjaxItem(el); } catch (e) { return false; }
       keepPlaybackPosition(time, true);
     }
     return true;
@@ -1674,7 +1738,7 @@
         }
         if (translator && !translator.classList.contains('active') &&
             !translator.classList.contains('act')) {
-          try { translator.click(); } catch (e) { /* ignore */ }
+          try { clickAjaxItem(translator); } catch (e) { /* ignore */ }
           step = 1;
           window.setTimeout(tick, 1400);
           return;
@@ -1687,7 +1751,7 @@
       if (step === 1) {
         var episode = findEpisodeItem(entry);
         if (episode && !episode.classList.contains('active')) {
-          try { episode.click(); } catch (e) { /* ignore */ }
+          try { clickAjaxItem(episode); } catch (e) { /* ignore */ }
           step = 2;
           window.setTimeout(tick, 1600);
           return;
@@ -1864,7 +1928,9 @@
       return 'editable';
     }
     if (typeof el.click === 'function') {
-      el.click();
+      // Пункты-переключатели вида <a> превращаем в span, иначе обработчик
+      // сайта их игнорирует, а переход на rezka-tv.org блокируется.
+      clickSwitcherItem(el);
       return 'clicked';
     }
     return 'none';
@@ -2335,6 +2401,18 @@
   document.addEventListener('touchstart', function () {
     lastTouchAt = Date.now();
   }, true);
+  // Тап/клик по пункту-переключателю, отрисованному как <a> (см. asAjaxItem):
+  // перехватываем до навигации, превращаем в span и кликаем уже его —
+  // срабатывает штатный AJAX-обработчик сайта на текущем зеркале.
+  document.addEventListener('click', function (event) {
+    var item = switcherItemFrom(event.target);
+    if (!item || (item.tagName || '').toLowerCase() !== 'a') return;
+    if (event.cancelable) event.preventDefault();
+    event.stopPropagation();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    clickSwitcherItem(item);
+  }, true);
+
   document.addEventListener('click', function (event) {
     if (window.__tvGearClickSkip) return;
     if (Date.now() - lastTouchAt > 800) return;
