@@ -24,8 +24,8 @@ android {
         applicationId = "io.github.kalesomd.hdrezka"
         minSdk = 24
         targetSdk = 36
-        versionCode = 10013
-        versionName = "1.0.13"
+        versionCode = 10014
+        versionName = "1.0.14"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Kalesomd\"")
         buildConfigField("String", "GITHUB_REPO", "\"Kino6ka\"")
