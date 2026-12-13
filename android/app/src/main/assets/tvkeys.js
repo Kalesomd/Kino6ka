@@ -195,12 +195,18 @@
     return out;
   }
 
+  // Стоп описания: блок с синопсисом; если его нет — таблица информации.
+  function descStopEl() {
+    return document.querySelector('.b-post__description') ||
+      document.querySelector('.b-post__info');
+  }
+
   function macroZoneOf(active) {
     if (!active || active === document.body || active === document.documentElement) return null;
     if (active.getAttribute && active.getAttribute('data-tv-control')) return null;
     var player = playerElement();
     if (player && (active === player || player.contains(active))) return null;
-    var descBox = document.querySelector('.b-post__info');
+    var descBox = descStopEl();
     if (descBox && (active === descBox || descBox.contains(active))) return 'desc';
     var posterBox = document.querySelector('.b-post__infotable_left');
     if (posterBox && (active === posterBox || posterBox.contains(active))) return 'poster';
@@ -222,7 +228,7 @@
     var rep = null;
     if (name === 'logo') rep = document.querySelector('.b-tophead__logo');
     else if (name === 'poster') rep = trailerRep();
-    else if (name === 'desc') rep = document.querySelector('.b-post__info');
+    else if (name === 'desc') rep = descStopEl();
     else if (name === 'player') rep = playerElement();
     if (!rep) return false;
     focusElement(rep);
@@ -408,7 +414,7 @@
     // Внутри описания (после OK на блоке целиком): ↑/↓ ходят по ссылкам
     // внутри блока по порядку, выход вверх — обратно на блок, вниз с
     // последней ссылки — обычная пространственная навигация дальше.
-    var descBoxNow = document.querySelector('.b-post__info');
+    var descBoxNow = descStopEl();
     if (descBoxNow && active && active !== descBoxNow && descBoxNow.contains(active)) {
       var linksNow = descLinks(descBoxNow);
       var idxNow = linksNow.indexOf(active);
@@ -1727,14 +1733,36 @@
         if (nodes[i].tabIndex < 0) nodes[i].setAttribute('tabindex', '0');
       }
     }
-    // Блок описания — один макро-стоп: ссылки внутри убираем из пространственной
-    // навигации (tabindex=-1), сам блок фокусируется целиком; внутрь — по OK.
-    var descBox = document.querySelector('.b-post__info');
+    // Правая колонка с таблицей информации целиком исключена из навигации
+    // с пульта (ссылки по-прежнему нажимаются касанием).
+    var rightBox = document.querySelector('.b-post__infotable_right');
+    if (rightBox) {
+      rightBox.setAttribute('tabindex', '-1');
+      var rightLinks = rightBox.querySelectorAll('a[href]');
+      for (var r = 0; r < rightLinks.length; r++) {
+        rightLinks[r].setAttribute('tabindex', '-1');
+      }
+    }
+    var infoTable = document.querySelector('.b-post__info');
+    if (infoTable) infoTable.removeAttribute('data-tv-macro-desc');
+    // Стоп описания — блок с синопсисом (.b-post__description) целиком;
+    // если его нет, стопом остаётся таблица информации.
+    var descBox = descStopEl();
     if (descBox) {
       descBox.setAttribute('tabindex', '0');
       descBox.setAttribute('data-tv-macro-desc', '1');
       var links = descBox.querySelectorAll('a[href]');
       for (var j = 0; j < links.length; j++) links[j].setAttribute('tabindex', '-1');
+    }
+    // Обложка (.b-sidecover) из навигации исключена: в левой колонке
+    // выделяется только кнопка трейлера.
+    var covers = document.querySelectorAll('.b-post__infotable_left .b-sidecover');
+    for (var c = 0; c < covers.length; c++) {
+      covers[c].setAttribute('tabindex', '-1');
+      var coverLinks = covers[c].querySelectorAll('a[href]');
+      for (var k = 0; k < coverLinks.length; k++) {
+        coverLinks[k].setAttribute('tabindex', '-1');
+      }
     }
   }
 
@@ -1780,9 +1808,14 @@
     }
 
     if (el.getAttribute && el.getAttribute('data-tv-macro-desc')) {
-      // OK на блоке описания целиком — заход внутрь по ссылкам.
+      // OK на блоке описания целиком — заход внутрь по ссылкам, если ссылок
+      // нет (чистый синопсис) — сразу к плееру.
       var firstLink = descLinks(el)[0];
-      if (firstLink) focusElement(firstLink);
+      if (firstLink) {
+        focusElement(firstLink);
+      } else {
+        focusMacroZone('player');
+      }
       return 'clicked';
     }
 
