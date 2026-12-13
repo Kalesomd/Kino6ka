@@ -182,6 +182,54 @@
 
   var navSeq = 0;
 
+  /* Макро-зоны страницы фильма: логотип ↔ кнопки под обложкой ↔ описание
+     целиком ↔ плеер. ←/→ ходят по этому кольцу, остальные направления —
+     обычная пространственная навигация внутри зон. */
+  function descLinks(box) {
+    var out = [];
+    if (!box) return out;
+    var nodes = box.querySelectorAll('a[href]');
+    for (var i = 0; i < nodes.length; i++) {
+      if (isVisible(nodes[i])) out.push(nodes[i]);
+    }
+    return out;
+  }
+
+  function macroZoneOf(active) {
+    if (!active || active === document.body || active === document.documentElement) return null;
+    if (active.getAttribute && active.getAttribute('data-tv-control')) return null;
+    var player = playerElement();
+    if (player && (active === player || player.contains(active))) return null;
+    var descBox = document.querySelector('.b-post__info');
+    if (descBox && (active === descBox || descBox.contains(active))) return 'desc';
+    var posterBox = document.querySelector('.b-post__infotable_left');
+    if (posterBox && (active === posterBox || posterBox.contains(active))) return 'poster';
+    if (active.classList && active.classList.contains('b-tophead__logo')) return 'logo';
+    return null;
+  }
+
+  function trailerRep() {
+    var box = document.querySelector('.b-post__infotable_left');
+    if (!box) return null;
+    var nodes = box.querySelectorAll('a[href],button');
+    for (var i = 0; i < nodes.length; i++) {
+      if ((nodes[i].innerText || '').indexOf('трейлер') >= 0) return nodes[i];
+    }
+    return nodes.length ? nodes[0] : null;
+  }
+
+  function focusMacroZone(name) {
+    var rep = null;
+    if (name === 'logo') rep = document.querySelector('.b-tophead__logo');
+    else if (name === 'poster') rep = trailerRep();
+    else if (name === 'desc') rep = document.querySelector('.b-post__info');
+    else if (name === 'player') rep = playerElement();
+    if (!rep) return false;
+    focusElement(rep);
+    try { rep.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); } catch (e) { /* ignore */ }
+    return true;
+  }
+
   function nav(direction) {
     markDpad();
     window.__tvUserNavigated = true;
@@ -232,6 +280,37 @@
         };
         window.setTimeout(tryFocusPanel, 200);
         return true;
+      }
+    }
+
+    // Макро-кольцо страницы фильма: ←/→ между зонами логотип → кнопки под
+    // обложкой → описание целиком → плеер; влево от логотипа — иконка меню.
+    if (TITLE_PAGE.test(location.pathname) && (direction === 'left' || direction === 'right')) {
+      var zone = macroZoneOf(active);
+      if (zone === 'logo') {
+        if (direction === 'right') {
+          if (focusMacroZone('poster')) return true;
+        } else {
+          window.__tvLastFocus = active;
+          try {
+            window.tvHost.postMessage(JSON.stringify({ type: 'focusMenu' }));
+          } catch (e) {
+            /* ignore */
+          }
+          return true;
+        }
+      } else if (zone === 'poster') {
+        if (direction === 'right') {
+          if (focusMacroZone('desc')) return true;
+        } else if (focusMacroZone('logo')) {
+          return true;
+        }
+      } else if (zone === 'desc') {
+        if (direction === 'right') {
+          if (focusMacroZone('player')) return true;
+        } else if (focusMacroZone('poster')) {
+          return true;
+        }
       }
     }
 
@@ -324,6 +403,29 @@
       var seekStep = CONFIG.seekStep || 10;
       media('seek', direction === 'right' ? seekStep : -seekStep);
       return true;
+    }
+
+    // Внутри описания (после OK на блоке целиком): ↑/↓ ходят по ссылкам
+    // внутри блока по порядку, выход вверх — обратно на блок, вниз с
+    // последней ссылки — обычная пространственная навигация дальше.
+    var descBoxNow = document.querySelector('.b-post__info');
+    if (descBoxNow && active && active !== descBoxNow && descBoxNow.contains(active)) {
+      var linksNow = descLinks(descBoxNow);
+      var idxNow = linksNow.indexOf(active);
+      if (idxNow >= 0) {
+        if (direction === 'down' && idxNow < linksNow.length - 1) {
+          focusElement(linksNow[idxNow + 1]);
+          return true;
+        }
+        if (direction === 'up' && idxNow > 0) {
+          focusElement(linksNow[idxNow - 1]);
+          return true;
+        }
+        if (direction === 'up' && idxNow === 0) {
+          focusElement(descBoxNow);
+          return true;
+        }
+      }
     }
 
     var target;
@@ -1625,6 +1727,15 @@
         if (nodes[i].tabIndex < 0) nodes[i].setAttribute('tabindex', '0');
       }
     }
+    // Блок описания — один макро-стоп: ссылки внутри убираем из пространственной
+    // навигации (tabindex=-1), сам блок фокусируется целиком; внутрь — по OK.
+    var descBox = document.querySelector('.b-post__info');
+    if (descBox) {
+      descBox.setAttribute('tabindex', '0');
+      descBox.setAttribute('data-tv-macro-desc', '1');
+      var links = descBox.querySelectorAll('a[href]');
+      for (var j = 0; j < links.length; j++) links[j].setAttribute('tabindex', '-1');
+    }
   }
 
   function enhancePlayer() {
@@ -1665,6 +1776,13 @@
       } else {
         playPlayer();
       }
+      return 'clicked';
+    }
+
+    if (el.getAttribute && el.getAttribute('data-tv-macro-desc')) {
+      // OK на блоке описания целиком — заход внутрь по ссылкам.
+      var firstLink = descLinks(el)[0];
+      if (firstLink) focusElement(firstLink);
       return 'clicked';
     }
 
@@ -1727,6 +1845,8 @@
     style.id = '__tv_focus_style';
     style.textContent = 'html body.tv-dpad :focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
       + 'html body.tv-dpad [data-tv-player]:focus{outline:3px solid #ff7a1a!important;outline-offset:2px!important;}'
+      // Блок описания выделяется целиком одной рамкой.
+      + 'html body.tv-dpad [data-tv-macro-desc]:focus{outline:3px solid #ff7a1a!important;outline-offset:4px!important;background:rgba(255,122,26,0.08)!important;}'
       // Время PlayerJS накладывается само на себя — показываем своё.
       + 'html body #player [data-tv-time]{display:none!important;}'
       + 'html body #player [data-tv-center-play]{display:none!important;}'
