@@ -21,6 +21,7 @@ import android.widget.EditText
 import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
@@ -75,7 +76,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerSetSubtitles: TextView
     private lateinit var drawerSetMirror: TextView
     private lateinit var drawerSetAutoplay: TextView
+    private lateinit var drawerSetCursor: TextView
     private lateinit var drawerSetBack: TextView
+    private lateinit var cursorView: ImageView
+    private var cursorX = 0f
+    private var cursorY = 0f
+    private var cursorInitialized = false
     private var settingsOpen = false
 
     private var documentStartFilter = false
@@ -157,6 +163,7 @@ class MainActivity : AppCompatActivity() {
         hideSystemBars()
 
         webView = findViewById(R.id.web_view)
+        cursorView = findViewById(R.id.cursor_view)
         errorView = findViewById(R.id.error_view)
         fullscreenContainer = findViewById(R.id.fullscreen_container)
         menuButton = findViewById(R.id.menu_button)
@@ -182,7 +189,10 @@ class MainActivity : AppCompatActivity() {
             origins = contentOrigins(),
             onPlaybackChanged = { playing -> onPlaybackChanged(playing) },
             onFullscreenToggle = { toggleFullscreenFromPage() },
-            onFullscreenState = { fullscreen -> pageFullscreen = fullscreen },
+            onFullscreenState = { fullscreen ->
+                pageFullscreen = fullscreen
+                updateCursorVisibility()
+            },
             onProgress = { progress -> playbackTracker.onProgress(progress) },
             onFocusMenu = { focusMenuButton() },
             onPlayerMenu = { showPlayerDialog() },
@@ -246,6 +256,8 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        webView.post { updateCursorVisibility() }
+
         remoteRules.fetchAsync(rules.remoteRulesUrl, rules.remoteRulesSha256)
 
         window.decorView.postDelayed({
@@ -300,6 +312,37 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             return super.dispatchKeyEvent(event)
+        }
+
+        // Режим курсора: D-pad двигает курсор по экрану, OK кликает в нём.
+        // Меню/диалоги/полноэкранное видео и клавиатура этот режим не трогают
+        // (cursorModeActive учитывает их выше по приоритетам).
+        if (cursorModeActive() && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    moveCursor(0f, -1f, event.repeatCount)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    moveCursor(0f, 1f, event.repeatCount)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    moveCursor(-1f, 0f, event.repeatCount)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    moveCursor(1f, 0f, event.repeatCount)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                -> {
+                    if (event.repeatCount == 0) clickAtCursor()
+                    return true
+                }
+            }
         }
 
         // Нативный фокус на иконке меню: OK открывает меню. Любая стрелка
@@ -549,6 +592,7 @@ class MainActivity : AppCompatActivity() {
         drawerSetSubtitles = findViewById(R.id.drawer_set_subtitles)
         drawerSetMirror = findViewById(R.id.drawer_set_mirror)
         drawerSetAutoplay = findViewById(R.id.drawer_set_autoplay)
+        drawerSetCursor = findViewById(R.id.drawer_set_cursor)
         drawerSetBack = findViewById(R.id.drawer_set_back)
 
         mainDrawerItems.clear()
@@ -562,7 +606,7 @@ class MainActivity : AppCompatActivity() {
         settingsDrawerItems.addAll(
             listOf(
                 drawerSetSeek, drawerSetRewind, drawerSetSubtitles,
-                drawerSetMirror, drawerSetAutoplay, drawerSetBack,
+                drawerSetMirror, drawerSetAutoplay, drawerSetCursor, drawerSetBack,
             ),
         )
         drawerItems.clear()
@@ -589,6 +633,7 @@ class MainActivity : AppCompatActivity() {
         drawerSetSubtitles.setOnClickListener { cycleSetting(SETTING_SUBTITLES) }
         drawerSetMirror.setOnClickListener { cycleSetting(SETTING_MIRROR) }
         drawerSetAutoplay.setOnClickListener { cycleSetting(SETTING_AUTOPLAY) }
+        drawerSetCursor.setOnClickListener { cycleSetting(SETTING_CURSOR) }
         drawerSetBack.setOnClickListener { showMainSection() }
         mirrorItem.setOnClickListener {
             closeDrawer()
@@ -640,6 +685,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateMenuButton()
+        updateCursorVisibility()
         updateResumeItem()
         updateDrawerLabels()
         prepareDrawer(startInSettings)
@@ -694,6 +740,10 @@ class MainActivity : AppCompatActivity() {
             R.string.settings_autoplay,
             getString(if (settings.autoplayResume) R.string.settings_on else R.string.settings_off),
         )
+        drawerSetCursor.text = getString(
+            R.string.settings_cursor,
+            getString(if (settings.cursorControl) R.string.settings_on else R.string.settings_off),
+        )
     }
 
     private fun cycleSetting(which: Int) {
@@ -725,9 +775,88 @@ class MainActivity : AppCompatActivity() {
                     }
             }
             SETTING_AUTOPLAY -> settings.autoplayResume = !settings.autoplayResume
+            SETTING_CURSOR -> {
+                settings.cursorControl = !settings.cursorControl
+                updateCursorVisibility()
+                if (settings.cursorControl) {
+                    Toast.makeText(this, R.string.settings_cursor_hint, Toast.LENGTH_LONG).show()
+                }
+            }
         }
         applyJsSettings()
         updateSettingsRows()
+    }
+
+    /* ---------- Управление курсором ---------- */
+
+    private fun cursorModeActive(): Boolean {
+        if (!settings.cursorControl || drawerOpen || editableFocused) return false
+        if (::configurator.isInitialized && configurator.isFullscreen) return false
+        return !pageFullscreen
+    }
+
+    private fun updateCursorVisibility() {
+        if (!::cursorView.isInitialized) return
+        val show = settings.cursorControl && !drawerOpen &&
+            !(::configurator.isInitialized && configurator.isFullscreen) && !pageFullscreen
+        cursorView.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) {
+            ensureCursorPosition()
+            placeCursor()
+        }
+    }
+
+    private fun ensureCursorPosition() {
+        if (cursorInitialized && webView.width > 0 && webView.height > 0) return
+        val w = webView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = webView.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        cursorX = w / 2f
+        cursorY = h / 2f
+        cursorInitialized = true
+    }
+
+    private fun placeCursor() {
+        // Остриё стрелки в drawable у верхнего левого угла — точка клика там же.
+        cursorView.translationX = cursorX
+        cursorView.translationY = cursorY
+    }
+
+    private fun moveCursor(dxSign: Float, dySign: Float, repeatCount: Int) {
+        ensureCursorPosition()
+        val maxX = (webView.width - 1).coerceAtLeast(0).toFloat()
+        val maxY = (webView.height - 1).coerceAtLeast(0).toFloat()
+        val base = 22f * resources.displayMetrics.density
+        val step = base * (1f + minOf(repeatCount, 12) * 0.18f)
+        val newX = (cursorX + dxSign * step).coerceIn(0f, maxX)
+        val newY = (cursorY + dySign * step).coerceIn(0f, maxY)
+        if (newX == cursorX && dxSign != 0f) {
+            webView.scrollBy((dxSign * step).toInt(), 0)
+        }
+        if (newY == cursorY && dySign != 0f) {
+            webView.scrollBy(0, (dySign * step).toInt())
+        }
+        cursorX = newX
+        cursorY = newY
+        placeCursor()
+    }
+
+    private fun clickAtCursor() {
+        ensureCursorPosition()
+        placeCursor()
+        val target: View = (cursorView.parent as? View) ?: webView
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, cursorX, cursorY, 0)
+        target.dispatchTouchEvent(down)
+        down.recycle()
+        val x = cursorX
+        val y = cursorY
+        menuHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            val upTime = SystemClock.uptimeMillis()
+            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0)
+            target.dispatchTouchEvent(up)
+            up.recycle()
+        }, CURSOR_CLICK_DELAY_MS)
     }
 
     private fun moveDrawerFocus(delta: Int) {
@@ -765,6 +894,7 @@ class MainActivity : AppCompatActivity() {
             .start()
         drawerScrim.animate().alpha(0f).setDuration(DRAWER_ANIM_MS).start()
         updateMenuButton()
+        updateCursorVisibility()
         webView.requestFocus()
     }
 
@@ -1577,6 +1707,7 @@ class MainActivity : AppCompatActivity() {
         val root = JSONObject()
             .put("seekStep", settings.seekStepSeconds)
             .put("subtitleScale", settings.subtitleScale)
+            .put("cursorControl", settings.cursorControl)
             .put("titleFocus", rules.pages["title"]?.focus ?: DEFAULT_TITLE_FOCUS)
 
         rules.resume?.let { resume ->
@@ -1629,5 +1760,7 @@ class MainActivity : AppCompatActivity() {
         const val SETTING_SUBTITLES = 2
         const val SETTING_MIRROR = 3
         const val SETTING_AUTOPLAY = 4
+        const val SETTING_CURSOR = 5
+        const val CURSOR_CLICK_DELAY_MS = 50L
     }
 }

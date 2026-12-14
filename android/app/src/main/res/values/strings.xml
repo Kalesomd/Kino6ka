@@ -12,6 +12,8 @@
     <string name="settings_mirror_ask">спрашивать</string>
     <string name="settings_mirror_auto">авто при сбое</string>
     <string name="settings_autoplay">Автозапуск «Продолжить»: %1$s</string>
+    <string name="settings_cursor">Управление курсором: %1$s</string>
+    <string name="settings_cursor_hint">Курсор включён: стрелки — движение, OK — клик. Меню — кнопка MENU или клик по значку меню в углу</string>
     <string name="settings_on">включён</string>
     <string name="settings_off">выключен</string>
     <string name="settings_close">Закрыть</string>

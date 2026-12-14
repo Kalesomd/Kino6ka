@@ -50,6 +50,13 @@ class SettingsStore(context: Context) {
             prefs.edit().putBoolean(KEY_AUTOPLAY_RESUME, value).apply()
         }
 
+    /** Управление курсором: D-pad двигает курсор мыши, OK кликает в нём. */
+    var cursorControl: Boolean
+        get() = prefs.getBoolean(KEY_CURSOR_CONTROL, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CURSOR_CONTROL, value).apply()
+        }
+
     /** Последнее рабочее зеркало в виде scheme://host. */
     var lastMirror: String?
         get() = prefs.getString(KEY_LAST_MIRROR, null)?.takeIf { it.isNotEmpty() }
@@ -75,6 +82,7 @@ class SettingsStore(context: Context) {
         private const val KEY_SUBTITLE_SCALE = "subtitle_scale"
         private const val KEY_MIRROR_MODE = "mirror_mode"
         private const val KEY_AUTOPLAY_RESUME = "autoplay_resume"
+        private const val KEY_CURSOR_CONTROL = "cursor_control"
         private const val KEY_LAST_MIRROR = "last_mirror"
     }
 }

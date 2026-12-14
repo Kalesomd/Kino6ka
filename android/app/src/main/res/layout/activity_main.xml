@@ -53,6 +53,18 @@
             android:textSize="20sp" />
     </LinearLayout>
 
+    <ImageView
+        android:id="@+id/cursor_view"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="-1dp"
+        android:layout_marginTop="-1dp"
+        android:contentDescription="@null"
+        android:focusable="false"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_cursor"
+        android:visibility="gone" />
+
     <FrameLayout
         android:id="@+id/fullscreen_container"
         android:layout_width="match_parent"
@@ -214,6 +226,10 @@
 
                         <TextView
                             android:id="@+id/drawer_set_autoplay"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_cursor"
                             style="@style/DrawerItem" />
 
                         <TextView

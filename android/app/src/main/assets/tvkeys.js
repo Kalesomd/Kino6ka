@@ -2038,6 +2038,9 @@
     if (typeof next.titleFocus === 'string' && next.titleFocus) {
       TITLE = next.titleFocus;
     }
+    if (typeof next.cursorControl === 'boolean') {
+      CONFIG.cursorControl = next.cursorControl;
+    }
     ensureCueStyle();
   }
 
@@ -2180,7 +2183,8 @@
 
     var restore = function () {
       try { window.scrollTo(0, state.y || 0); } catch (e) { /* ignore */ }
-      var el = findElement(state.el);
+      // В режиме курсора фокус страниц не нужен — только позиция прокрутки.
+      var el = CONFIG.cursorControl ? null : findElement(state.el);
       if (el) {
         focusElement(el);
         try { window.scrollTo(0, state.y || 0); } catch (e) { /* ignore */ }
@@ -2196,6 +2200,9 @@
   }
 
   function focusTitlePlayer() {
+    // В режиме курсора рамка фокуса на плеере только путает: D-pad управляет
+    // курсором, а не фокусом элементов.
+    if (CONFIG.cursorControl) return;
     if (!TITLE_PAGE.test(location.pathname)) return;
     if (titleFocusTimer) return;
 
