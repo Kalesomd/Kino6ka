@@ -42,7 +42,9 @@
       // (и курсором-клавиатурой) нужен показ по фокусу внутри пункта.
       + '#topnav-menu > li:focus-within .b-topnav__sub,#topnav-menu > li:focus-within .b-topnav__sub_inner{display:block!important;}'
       // Кнопка меню приложения слева сверху перекрывает начало навигации.
-      + '#top-nav .b-topnav{padding-left:64px!important;}'
+      // Отступ в vw: кнопка занимает ~7-8% ширины экрана (1920 и 800×454),
+      // фиксированные 64px на 800×454 не спасали («Фильмы» под кнопкой).
+      + '#top-nav .b-topnav{padding-left:9vw!important;}'
       // Текст в поле поиска не должен залезать под иконку лупы.
       + '#search-field{padding-left:38px!important;}'
       // Вход на маленьких экранах целиком не помещается — карточка
