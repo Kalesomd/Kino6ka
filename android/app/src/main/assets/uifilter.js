@@ -34,6 +34,15 @@
       + 'html body{padding-top:0!important;}'
       // Оценка фильма под плеером не нужна.
       + '.b-post__rating_table{display:none!important;}'
+      // Навигация категорий («Фильмы», «Сериалы», …) над каруселью: возвращаем
+      // (#topnav-menu раньше прятался hideSelectors). ID-селектор перебивает
+      // .tv-hidden, поэтому работает и со старым кэшем удалённых правил.
+      + '#topnav-menu{display:block!important;}'
+      // Подменю навигации у сайта открывается только по hover; с пульта
+      // (и курсором-клавиатурой) нужен показ по фокусу внутри пункта.
+      + '#topnav-menu > li:focus-within .b-topnav__sub,#topnav-menu > li:focus-within .b-topnav__sub_inner{display:block!important;}'
+      // Кнопка меню приложения слева сверху перекрывает начало навигации.
+      + '#top-nav .b-topnav{padding-left:64px!important;}'
       // Текст в поле поиска не должен залезать под иконку лупы.
       + '#search-field{padding-left:38px!important;}'
       // Вход на маленьких экранах целиком не помещается — карточка

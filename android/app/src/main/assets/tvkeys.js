@@ -2000,6 +2000,7 @@
       + 'body.tv-touch .b-newest_slider .cntrl{width:' + control + 'px!important;}'
       // Переводы, серии и ссылки описания — выше и удобнее для пальца.
       + 'body.tv-touch .b-translator__item{min-height:44px!important;}'
+      + 'body.tv-touch #topnav-menu a{padding-top:' + padV + 'px!important;padding-bottom:' + padV + 'px!important;}'
       + 'body.tv-touch .b-simple_episode__item{min-height:44px!important;}'
       + 'body.tv-touch .b-post__info a{display:inline-block!important;padding:9px 6px!important;}'
       + 'body.tv-touch .b-post__info{font-size:13px!important;line-height:1.5!important;}'
