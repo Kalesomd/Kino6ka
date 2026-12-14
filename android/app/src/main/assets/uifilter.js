@@ -31,6 +31,7 @@
       // в потоке — чёрная полоса сверху. Селекторы с html- префиксом дают
       // большую специфичность, чем правила сайта, и выигрывают каскад.
       + 'html body.active-brand.pp,html body.active-brand{padding-top:0!important;}'
+      + 'html.tv-filter-on body.active-brand.pp.fixed-header.is-touch,html.tv-filter-on body.active-brand.pp.fixed-header{padding-top:0!important;}'
       + 'html body{padding-top:0!important;}'
       // Оценка фильма под плеером не нужна.
       + '.b-post__rating_table{display:none!important;}'
@@ -141,6 +142,32 @@
     if (root) root.style.visibility = '';
   }
 
+  // Сайт в touch-раскладке резервирует padding-top у body под «фиксированную»
+  // шапку (250px), хотя шапка в потоке, — чёрная полоса сверху на секунды,
+  // пока не сработают разовые правки. На части устройств (магнитолы) сайт
+  // выставляет отступ позже и/или инлайн !important — CSS-переопределения
+  // тогда недостаточно. Поэтому держим padding-top:0 инлайн-приоритетом
+  // постоянно: при старте, по мутации body и по таймеру. Инлайн !important
+  // перебивает любые правила и инлайн-значения сайта.
+  function enforceBodyPadding() {
+    var b = document.body;
+    if (!b || !b.style) return;
+    try {
+      if (b.style.getPropertyValue('padding-top') !== '0px') {
+        b.style.setProperty('padding-top', '0px', 'important');
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  var enforceQueued = false;
+  function queueEnforce() {
+    if (enforceQueued) return;
+    enforceQueued = true;
+    var run = function () { enforceQueued = false; enforceBodyPadding(); };
+    if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+    else window.setTimeout(run, 0);
+  }
+
   function apply() {
     if (!document.body) return false;
     installStyle();
@@ -152,6 +179,7 @@
     }
 
     hideMatches(document.body);
+    enforceBodyPadding();
     return true;
   }
 
@@ -173,9 +201,17 @@
     }
   });
 
+  var bodyObserver = new MutationObserver(function () { queueEnforce(); });
+
   function startObserver() {
     if (!document.body) return;
     observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      bodyObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
+    } catch (e) { /* ignore */ }
+    enforceBodyPadding();
+    // Подстраховка на случай, если мутацию пропустили: дешёвая проверка раз в 800 мс.
+    window.setInterval(enforceBodyPadding, 800);
   }
 
   /* ---------- L4: реклама в плеере ---------- */
