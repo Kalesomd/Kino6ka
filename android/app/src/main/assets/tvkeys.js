@@ -74,6 +74,12 @@
       var forward = ddx * dx + ddy * dy;
       if (forward < 8) continue;
 
+      // Не перескакиваем на элемент далеко за пределами экрана: иначе
+      // LEFT с крайней левой карточки каталога уводил фокус в карусель
+      // на несколько экранов выше и страница резко прыгала наверх.
+      if (dx !== 0 && Math.abs(ddy) > window.innerHeight * 0.85) continue;
+      if (dy !== 0 && Math.abs(ddx) > window.innerWidth * 1.5) continue;
+
       var sideways = Math.abs(dx !== 0 ? ddy : ddx);
       var overlaps = dx !== 0
         ? (to.bottom > from.top && to.top < from.bottom)
@@ -123,7 +129,11 @@
 
   // Карусель новинок сдвигается не скроллом страницы, а кнопками prev/next.
   // Если фокус уходит на карточку за краем, прокручиваем карусель и
-  // возвращаем фокус уже на видимую карточку.
+  // возвращаем фокус уже на видимую карточку. Быстрые очереди D-pad
+  // объединяем (debounce), а прокрутку повторяем шагами, пока выбранная
+  // карточка не окажется в видимой области — иначе фокус застревал за краем.
+  var carouselReveal = { el: null, slider: null, timer: 0, runTimer: 0, steps: 0 };
+
   function revealInCarousel(el) {
     var slider = el && el.closest ? el.closest('.b-newest_slider') : null;
     if (!slider) return false;
@@ -133,14 +143,51 @@
     var rect = el.getBoundingClientRect();
     if (rect.left >= area.left && rect.right <= area.right) return false;
 
-    var arrow = slider.querySelector(rect.left > area.left ? '.cntrl.next' : '.cntrl.prev');
-    if (!arrow) return false;
-
-    try { arrow.click(); } catch (e) { return false; }
-    window.setTimeout(function () {
-      focusElement(el);
-    }, 350);
+    carouselReveal.el = el;
+    carouselReveal.slider = slider;
+    if (carouselReveal.timer) window.clearTimeout(carouselReveal.timer);
+    if (carouselReveal.runTimer) {
+      window.clearTimeout(carouselReveal.runTimer);
+      carouselReveal.runTimer = 0;
+    }
+    carouselReveal.steps = 0;
+    carouselReveal.timer = window.setTimeout(function () {
+      carouselReveal.timer = 0;
+      runCarouselReveal();
+    }, 90);
     return true;
+  }
+
+  function runCarouselReveal() {
+    var el = carouselReveal.el;
+    var slider = carouselReveal.slider;
+    if (!slider) return;
+    if (!el || !el.isConnected) return;
+    var wrapper = slider.closest('.b-newest_slider_wrapper') || slider;
+    var area = wrapper.getBoundingClientRect();
+    var rect = el.getBoundingClientRect();
+    if (rect.left >= area.left && rect.right <= area.right) {
+      focusElement(el);
+      return;
+    }
+    if (carouselReveal.steps >= 12) {
+      focusElement(el);
+      return;
+    }
+    var arrow = slider.querySelector(rect.left > area.left ? '.cntrl.next' : '.cntrl.prev');
+    if (!arrow) {
+      focusElement(el);
+      return;
+    }
+    try { arrow.click(); } catch (e) {
+      focusElement(el);
+      return;
+    }
+    carouselReveal.steps++;
+    carouselReveal.runTimer = window.setTimeout(function () {
+      carouselReveal.runTimer = 0;
+      runCarouselReveal();
+    }, 320);
   }
 
   // Ближайший фокусируемый элемент страницы ниже плеера (переводы, серии,
@@ -459,6 +506,10 @@
             } catch (e) { /* ignore */ }
             return true;
           }
+          // На краях панели (playbtn/fullscreen) внизу фокусировать нечего —
+          // возвращаем фокус на плеер, чтобы не оставлять «мёртвый» DOWN.
+          focusElement(player);
+          return true;
         }
         return false;
       }
@@ -621,6 +672,11 @@
     var player = playerElement();
     if (!player) return;
 
+    var staleHits = player.querySelectorAll('[data-tv-gear-hit],[data-tv-cc-hit]');
+    for (var h = 0; h < staleHits.length; h++) {
+      staleHits[h].removeAttribute('data-tv-gear-hit');
+      staleHits[h].removeAttribute('data-tv-cc-hit');
+    }
     var playerRect = player.getBoundingClientRect();
     var nodes = player.getElementsByTagName('*');
     for (var i = 0; i < nodes.length; i++) {
@@ -699,7 +755,30 @@
       if ((el.innerText || '').trim()) continue;
       if (!gear || rect.left > gear.rect.left) gear = { el: el, rect: rect };
     }
-    if (gear) gear.el.setAttribute('data-tv-gear', '1');
+    if (gear) {
+      gear.el.setAttribute('data-tv-gear', '1');
+      markTouchOverlay(gear.el, 'gear');
+    }
+  }
+
+  // Иконки PlayerJS (шестерёнка/CC) — отдельные overlay-элементы поверх
+  // кликабельного контрола. Тап попадает в overlay, а не в контрол, и
+  // closest('[data-tv-gear]') не срабатывает — помечаем верхний элемент
+  // под центром контрола, чтобы касание открывало нативное меню.
+  function markTouchOverlay(control, kind) {
+    if (!control || !document.elementFromPoint) return;
+    var rect = control.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    var hit = null;
+    try {
+      hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    } catch (e) {
+      return;
+    }
+    if (!hit || hit === control || control.contains(hit)) return;
+    if (hit.closest && hit.closest('#player')) {
+      hit.setAttribute('data-tv-' + kind + '-hit', '1');
+    }
   }
 
   // Громкость PlayerJS — динамик и индикатор уровня; помечаем их,
@@ -759,6 +838,7 @@
         var r = el.getBoundingClientRect();
         if (ix >= r.left && ix <= r.right && iy >= r.top && iy <= r.bottom) {
           el.setAttribute('data-tv-cc', '1');
+          markTouchOverlay(el, 'cc');
           return;
         }
       }
@@ -984,6 +1064,10 @@
     }, 1200);
   }
 
+  // Последняя слышимая громкость: нужна для возврата звука после mute
+  // (PlayerJS API 'mute' только выключает, размьючивать нужно через 'volume').
+  var lastAudibleVolume = 0.5;
+
   function changeVolume(delta) {
     var video = findVideo();
     if (!video) return false;
@@ -992,6 +1076,7 @@
     }
     var value = Math.max(0, Math.min(1, (video.volume || 0) + delta / 100));
     try { video.volume = value; } catch (e) { /* ignore */ }
+    if (value > 0.01) lastAudibleVolume = value;
     playerApi('volume', value);
     showOsd('Громкость: ' + Math.round(value * 100) + '%');
     return true;
@@ -1000,10 +1085,20 @@
   function toggleMute() {
     var video = findVideo();
     if (!video) return false;
-    var muted = !video.muted;
-    try { video.muted = muted; } catch (e) { /* ignore */ }
-    playerApi('mute', muted);
-    showOsd(muted ? 'Звук выключен' : 'Звук включён');
+    if (video.muted) {
+      var target = lastAudibleVolume > 0.01
+        ? lastAudibleVolume
+        : (video.volume > 0.01 ? video.volume : 0.5);
+      try { video.muted = false; video.volume = target; } catch (e) { /* ignore */ }
+      playerApi('volume', target);
+      showOsd('Звук включён');
+    } else {
+      if (video.volume > 0.01) lastAudibleVolume = video.volume;
+      try { video.muted = true; } catch (e) { /* ignore */ }
+      // Важно: без аргумента. api('mute', false) в PlayerJS тоже выключает звук.
+      playerApi('mute');
+      showOsd('Звук выключен');
+    }
     return true;
   }
 
@@ -1269,17 +1364,48 @@
     return item;
   }
 
+  function activeEpisodeInfo() {
+    if (!RESUME.episode) return null;
+    var ep = document.querySelector(RESUME.episode + '.active') ||
+      document.querySelector(RESUME.episode + '.act');
+    if (!ep) return null;
+    var seasonAttr = RESUME.seasonAttr || 'data-season_id';
+    var epAttr = RESUME.episodeAttr || 'data-episode_id';
+    var season = ep.getAttribute(seasonAttr) || '';
+    var episode = ep.getAttribute(epAttr) || '';
+    return season && episode ? { season: season, episode: episode } : null;
+  }
+
+  function findEpisodeItem(info) {
+    if (!info || !RESUME.episode) return null;
+    var seasonAttr = RESUME.seasonAttr || 'data-season_id';
+    var epAttr = RESUME.episodeAttr || 'data-episode_id';
+    var items = document.querySelectorAll(RESUME.episode);
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].getAttribute(seasonAttr) === String(info.season) &&
+          items[i].getAttribute(epAttr) === String(info.episode)) {
+        return items[i];
+      }
+    }
+    return null;
+  }
+
   // Клик по переводу (тап или OK с пульта) — как нативный диалог: запоминаем
-  // позицию до смены потока и возвращаем её в новом. Серии/сезоны позицию
-  // не сохраняют — новая серия начинается с нуля.
+  // позицию до смены потока и возвращаем её в новом. Для сериала сайт после
+  // смены перевода перестраивает список серий и выбирает первую — сохраняем
+  // и возвращаем ту же серию, иначе старое время применится к чужой серии.
   function clickSwitcherItem(el) {
     var isTranslator = !!(el && el.classList && el.classList.contains('b-translator__item'));
     var inactive = !!(el && el.classList && !el.classList.contains('active') &&
       !el.classList.contains('act') && !el.classList.contains('disabled'));
-    var video = isTranslator && inactive ? findVideo() : null;
-    var time = video ? video.currentTime : 0;
+    if (isTranslator && inactive) {
+      var video = findVideo();
+      var time = video ? video.currentTime : 0;
+      var wasPlaying = !!video && !video.paused && !video.ended;
+      switchTranslatorItem(el, time, wasPlaying);
+      return el;
+    }
     clickAjaxItem(el);
-    if (video) keepPlaybackPosition(time, true);
     return el;
   }
 
@@ -1292,6 +1418,74 @@
     return null;
   }
 
+  function switchTranslatorItem(el, time, wasPlaying) {
+    var attr = RESUME.translatorAttr || 'data-translator_id';
+    var translatorId = el.getAttribute(attr) || '';
+    var episode = activeEpisodeInfo();
+    clickAjaxItem(el);
+    if (episode) {
+      restoreEpisodeAfterTranslator(translatorId, episode, time, wasPlaying);
+    } else {
+      keepPlaybackPosition(time, true, wasPlaying);
+    }
+  }
+
+  function restoreEpisodeAfterTranslator(translatorId, episode, time, wasPlaying) {
+    var attr = RESUME.translatorAttr || 'data-translator_id';
+    var started = Date.now();
+    var stage = 'waitReady';
+    function translatorActive() {
+      var active = document.querySelector(RESUME.translator + '.active') ||
+        document.querySelector(RESUME.translator + '.act');
+      return !!active && (active.getAttribute(attr) || '') === String(translatorId);
+    }
+    function tick() {
+      if (Date.now() - started > 20000) {
+        showOsd('Серия недоступна в этом переводе');
+        return;
+      }
+      if (stage === 'waitReady') {
+        var busy = document.querySelector(RESUME.translator + '.disabled') ||
+          document.querySelector(RESUME.episode + '.disabled');
+        if (!translatorActive() || busy) {
+          window.setTimeout(tick, 250);
+          return;
+        }
+        var item = findEpisodeItem(episode);
+        if (!item) {
+          if (Date.now() - started > 2500) {
+            showOsd('Серия недоступна в этом переводе');
+          } else {
+            window.setTimeout(tick, 250);
+          }
+          return;
+        }
+        if (!item.classList.contains('active') && !item.classList.contains('act')) {
+          clickAjaxItem(item);
+          stage = 'waitEpisode';
+          window.setTimeout(tick, 400);
+          return;
+        }
+        keepPlaybackPosition(time, true, wasPlaying);
+        return;
+      }
+      // Ждём, пока сайт применит выбранную серию и пересоберёт плеер.
+      var item2 = findEpisodeItem(episode);
+      var busy2 = document.querySelector(RESUME.episode + '.disabled');
+      if (item2 && !busy2 && (item2.classList.contains('active') ||
+          item2.classList.contains('act'))) {
+        keepPlaybackPosition(time, true, wasPlaying);
+        return;
+      }
+      if (Date.now() - started > 2500 && !item2) {
+        showOsd('Серия недоступна в этом переводе');
+        return;
+      }
+      window.setTimeout(tick, 250);
+    }
+    window.setTimeout(tick, 250);
+  }
+
   function setTranslator(id) {
     if (!RESUME.translator) return false;
     var attr = RESUME.translatorAttr || 'data-translator_id';
@@ -1300,24 +1494,31 @@
     if (!el.classList.contains('active') && !el.classList.contains('act')) {
       var video = findVideo();
       var time = video ? video.currentTime : 0;
-      try { clickAjaxItem(el); } catch (e) { return false; }
-      keepPlaybackPosition(time, true);
+      var wasPlaying = !!video && !video.paused && !video.ended;
+      try {
+        switchTranslatorItem(el, time, wasPlaying);
+      } catch (e) {
+        return false;
+      }
     }
     return true;
   }
 
   // После смены перевода/качества плеер перезагружает поток с нуля.
-  // Возвращаем позицию и запускаем воспроизведение; ждём готовности
-  // нового потока до 20 секунд (1080p на слабых ТВ стартует не сразу).
+  // Возвращаем позицию и состояние воспроизведения; ждём готовности
+  // нового потока (1080p на слабых ТВ стартует не сразу).
   var pendingSeek = null;
 
-  function keepPlaybackPosition(time, waitNewVideo) {
+  function keepPlaybackPosition(time, waitNewVideo, resumePlaying) {
+    var sourceEl = waitNewVideo ? findVideo() : null;
     pendingSeek = {
       time: Math.max(0, Number(time) || 0),
       until: Date.now() + 60000,
       applied: 0,
       started: Date.now(),
-      sourceEl: waitNewVideo ? findVideo() : null
+      sourceEl: sourceEl,
+      sourceSrc: sourceEl ? (sourceEl.currentSrc || sourceEl.src || '') : '',
+      resumePlaying: resumePlaying !== false
     };
     window.setTimeout(tryPendingSeek, 500);
   }
@@ -1325,11 +1526,22 @@
   function findReloadedVideo(sourceEl) {
     if (!sourceEl) return findVideo();
     var videos = document.getElementsByTagName('video');
+    // Сайт мог заменить элемент плеера на новый.
     for (var i = 0; i < videos.length; i++) {
       if (videos[i] === sourceEl) continue;
       if (videos[i].currentSrc || videos[i].readyState > 0) return videos[i];
     }
-    // Старый плеер ещё не заменён — ждём новый элемент до 15 секунд.
+    if (sourceEl.isConnected !== false) {
+      var src = sourceEl.currentSrc || sourceEl.src || '';
+      // Чаще всего PlayerJS переиспользует тот же <video>, меняя поток (blob URL).
+      if (src && src !== pendingSeek.sourceSrc) return sourceEl;
+      // Если URL совпал, но элемент уже перезапущен с нуля — не ждём 15 секунд.
+      if (sourceEl.readyState >= 1 && Date.now() - pendingSeek.started > 1500 &&
+          Math.abs(sourceEl.currentTime - pendingSeek.time) > 5) {
+        return sourceEl;
+      }
+    }
+    // Старый плеер ещё не заменён и не перезапущен — ждём до 15 секунд.
     if (Date.now() - pendingSeek.started < 15000) return null;
     return findVideo();
   }
@@ -1347,8 +1559,13 @@
           /* ignore */
         }
         pendingSeek.applied++;
+        if (!pendingSeek.resumePlaying && !video.paused) pausePlayer();
       } else if (diff <= 5) {
-        if (video.paused) playPlayer();
+        if (pendingSeek.resumePlaying) {
+          if (video.paused) playPlayer();
+        } else if (!video.paused) {
+          pausePlayer();
+        }
         if (diff <= 3) {
           pendingSeek = null;
           return;
@@ -1372,6 +1589,7 @@
     } catch (e) {
       /* ignore */
     }
+    if (value > 0.01) lastAudibleVolume = value;
     playerApi('volume', value);
     return true;
   }
@@ -1380,6 +1598,7 @@
   function setQuality(name) {
     var currentVideo = findVideo();
     var time = currentVideo ? currentVideo.currentTime : 0;
+    var wasPlaying = !!currentVideo && !currentVideo.paused && !currentVideo.ended;
     wakePlayerControls();
     window.setTimeout(function () {
       enhancePlayerControls();
@@ -1406,7 +1625,7 @@
           var option = findQualityOption(name);
           if (option) {
             clickPlayerControl(option);
-            keepPlaybackPosition(time);
+            keepPlaybackPosition(time, true, wasPlaying);
           }
         }, 500);
       }, 450);
@@ -2427,8 +2646,11 @@
     var target = event.target;
     if (!target || !target.closest) return;
     var menuType = null;
-    if (target.closest('[data-tv-gear]')) menuType = 'playerMenu';
-    else if (target.closest('[data-tv-cc]')) menuType = 'prepareSubtitles';
+    if (target.closest('[data-tv-gear]') || target.closest('[data-tv-gear-hit]')) {
+      menuType = 'playerMenu';
+    } else if (target.closest('[data-tv-cc]') || target.closest('[data-tv-cc-hit]')) {
+      menuType = 'prepareSubtitles';
+    }
     if (!menuType) return;
     event.preventDefault();
     event.stopPropagation();

@@ -204,7 +204,10 @@ class MainActivity : AppCompatActivity() {
                     null,
                 )
             },
-            onEditableFocus = { focused -> editableFocused = focused },
+            onEditableFocus = { focused ->
+                editableFocused = focused
+                updateCursorVisibility()
+            },
         )
         webBridge.install()
 
@@ -797,7 +800,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCursorVisibility() {
         if (!::cursorView.isInitialized) return
-        val show = settings.cursorControl && !drawerOpen &&
+        val show = settings.cursorControl && !drawerOpen && !editableFocused &&
             !(::configurator.isInitialized && configurator.isFullscreen) && !pageFullscreen
         cursorView.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
@@ -830,14 +833,28 @@ class MainActivity : AppCompatActivity() {
         val newX = (cursorX + dxSign * step).coerceIn(0f, maxX)
         val newY = (cursorY + dySign * step).coerceIn(0f, maxY)
         if (newX == cursorX && dxSign != 0f) {
-            webView.scrollBy((dxSign * step).toInt(), 0)
+            scrollPageBy(dxSign, 0f, step)
         }
         if (newY == cursorY && dySign != 0f) {
-            webView.scrollBy(0, (dySign * step).toInt())
+            scrollPageBy(0f, dySign, step)
         }
         cursorX = newX
         cursorY = newY
         placeCursor()
+    }
+
+    // webView.scrollBy() на 800×454 не прокручивает страницу (проверено),
+    // поэтому у краёв экрана скроллим документ через JS — он работает на всех
+    // профилях. Шаг переводим из физических пикселей в CSS с разумными рамками.
+    private fun scrollPageBy(dxSign: Float, dySign: Float, stepPx: Float) {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val cssStep = (stepPx * 2f / density).coerceIn(40f, 96f).toInt()
+        val sx = (dxSign * cssStep).toInt()
+        val sy = (dySign * cssStep).toInt()
+        webView.evaluateJavascript(
+            "(function(){try{window.scrollBy($sx,$sy);}catch(e){}})()",
+            null,
+        )
     }
 
     private fun clickAtCursor() {
