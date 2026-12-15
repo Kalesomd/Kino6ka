@@ -43,9 +43,13 @@
       // (и курсором-клавиатурой) нужен показ по фокусу внутри пункта.
       + '#topnav-menu > li:focus-within .b-topnav__sub,#topnav-menu > li:focus-within .b-topnav__sub_inner{display:block!important;}'
       // Кнопка меню приложения слева сверху перекрывает начало навигации.
-      // Отступ в vw: кнопка занимает ~7-8% ширины экрана; 10vw даёт запас
-      // даже на 800×454 (на 9vw оставалось всего ~5 px).
-      + '#top-nav .b-topnav{padding-left:10vw!important;}'
+      // Сдвигаем внутренний список, а не padding у .b-topnav: у него
+      // content-box фиксированной ширины 960 при body 1000, и padding
+      // расширял шапку до 1060 — страница вылезала вправо (чёрная полоса,
+      // навигация за пределами body). width:auto у списка компенсирует
+      // сдвиг, поэтому ширина страницы не меняется.
+      + '#top-nav .b-topnav{padding-left:0!important;}'
+      + '#topnav-menu{margin-left:10vw!important;width:auto!important;}'
       // Текст в поле поиска не должен залезать под иконку лупы.
       + '#search-field{padding-left:38px!important;}'
       // Вход на маленьких экранах целиком не помещается — карточка
