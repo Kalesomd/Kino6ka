@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     private val cursorKeys = booleanArrayOf(false, false, false, false) // up, down, left, right
     private var cursorFrameScheduled = false
     private var cursorLastFrameNs = 0L
-    private var cursorLastHoverAt = 0L
+    private var cursorMovedThisPress = false
     private var cursorLastScrollAt = 0L
     private var fullscreenUiHidden = false
     private var wasFullscreenActive = false
@@ -351,23 +351,20 @@ class MainActivity : AppCompatActivity() {
                 -> {
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         noteFullscreenActivity()
-                        val dx = when (event.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_LEFT -> -1f
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> 1f
-                            else -> 0f
-                        }
-                        val dy = when (event.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_UP -> -1f
-                            KeyEvent.KEYCODE_DPAD_DOWN -> 1f
-                            else -> 0f
-                        }
-                        if (event.repeatCount == 0) {
-                            nudgeCursor(dx, dy)
-                        }
+                        if (!anyCursorKey()) cursorMovedThisPress = false
                         setCursorDirection(event.keyCode, true)
                         return true
                     } else if (event.action == KeyEvent.ACTION_UP) {
-                        setCursorDirection(event.keyCode, false)
+                        val wasPressed = setCursorDirection(event.keyCode, false)
+                        if (wasPressed && !anyCursorKey()) {
+                            // Очень короткое нажатие (короче кадра): сдвигаем
+                            // курсор на минимальный шаг, чтобы тап не пропал.
+                            if (!cursorMovedThisPress) {
+                                tapStepCursor(event.keyCode)
+                            }
+                            cursorMovedThisPress = false
+                            if (!isFullscreenActive()) checkCursorHover()
+                        }
                         return true
                     }
                 }
@@ -891,7 +888,9 @@ class MainActivity : AppCompatActivity() {
     private val cursorHoverRunnable = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed) {
-                checkCursorHover()
+                // Пока курсор движется, не тревожим WebView: проверка
+                // наведения выполнится сразу после отпускания клавиши.
+                if (!anyCursorKey()) checkCursorHover()
                 menuHandler.postDelayed(this, CURSOR_HOVER_INTERVAL_MS)
             }
         }
@@ -984,16 +983,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun noteCursorActivity() {
-        if (isFullscreenActive()) {
-            lastFullscreenActivityAt = SystemClock.uptimeMillis()
-            if (fullscreenUiHidden) showFullscreenUi() else wakeFullscreenControls()
-        } else {
-            val now = SystemClock.uptimeMillis()
-            if (now - cursorLastHoverAt >= CURSOR_MOVE_HOVER_INTERVAL_MS) {
-                cursorLastHoverAt = now
-                checkCursorHover()
-            }
-        }
+        if (!isFullscreenActive()) return
+        lastFullscreenActivityAt = SystemClock.uptimeMillis()
+        if (fullscreenUiHidden) showFullscreenUi() else wakeFullscreenControls()
     }
 
     private fun ensureCursorPosition() {
@@ -1011,20 +1003,22 @@ class MainActivity : AppCompatActivity() {
         cursorView.translationY = cursorY
     }
 
-    private fun setCursorDirection(keyCode: Int, pressed: Boolean) {
+    private fun setCursorDirection(keyCode: Int, pressed: Boolean): Boolean {
         val index = when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> 0
             KeyEvent.KEYCODE_DPAD_DOWN -> 1
             KeyEvent.KEYCODE_DPAD_LEFT -> 2
             KeyEvent.KEYCODE_DPAD_RIGHT -> 3
-            else -> return
+            else -> return false
         }
+        val wasPressed = cursorKeys[index]
         cursorKeys[index] = pressed
         if (pressed && !cursorFrameScheduled) {
             cursorFrameScheduled = true
             cursorLastFrameNs = 0L
             Choreographer.getInstance().postFrameCallback(cursorFrameCallback)
         }
+        return wasPressed
     }
 
     private fun anyCursorKey(): Boolean =
@@ -1035,9 +1029,11 @@ class MainActivity : AppCompatActivity() {
         cursorLastFrameNs = 0L
     }
 
-    // Плавное покадровое движение: постоянная скорость, без ускорения и без
-    // инерции после отпускания клавиши. JS-вызовы (hover/полноэкранное
-    // пробуждение) троттлятся, чтобы не дёргать курсор на каждом шаге.
+    // Плавное покадровое движение: постоянная скорость, без ускорения,
+    // рывков и инерции после отпускания клавиши. Шаг за кадр ограничен
+    // сверху, чтобы при просадке кадров на ТВ-приставке курсор не прыгал;
+    // во время движения не вызываем JS (только пробуждение fullscreen с
+    // редким троттлингом), поэтому UI-поток не дёргается.
     private val cursorFrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             cursorFrameScheduled = false
@@ -1055,14 +1051,21 @@ class MainActivity : AppCompatActivity() {
                 cursorLastFrameNs = 0L
                 return
             }
-            if (isFullscreenActive() && fullscreenUiHidden) showFullscreenUi()
-            val dt = if (cursorLastFrameNs == 0L) 0f else
-                ((frameTimeNanos - cursorLastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            // Первый кадр тоже двигает курсор (номинальный шаг 60 Гц), иначе
+            // после нажатия возникает заметная пауза в один кадр.
+            val dt = if (cursorLastFrameNs == 0L) CURSOR_FIRST_FRAME_DT_SEC else
+                ((frameTimeNanos - cursorLastFrameNs) / 1_000_000_000f)
+                    .coerceIn(0f, CURSOR_MAX_FRAME_DT_SEC)
             cursorLastFrameNs = frameTimeNanos
             if (dt > 0f) {
                 val norm = if (dx != 0f && dy != 0f) 0.70710678f else 1f
-                val px = CURSOR_SPEED_DP_PER_SEC * resources.displayMetrics.density * dt * norm
+                val stepDp = minOf(
+                    CURSOR_SPEED_DP_PER_SEC * dt,
+                    CURSOR_MAX_FRAME_STEP_DP,
+                )
+                val px = stepDp * resources.displayMetrics.density * norm
                 advanceCursor(dx * px, dy * px)
+                cursorMovedThisPress = true
                 noteCursorActivity()
             }
             cursorFrameScheduled = true
@@ -1070,11 +1073,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun nudgeCursor(dxSign: Float, dySign: Float) {
-        if (dxSign == 0f && dySign == 0f) return
+    private fun tapStepCursor(keyCode: Int) {
+        val dx = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> -1f
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 1f
+            else -> 0f
+        }
+        val dy = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> -1f
+            KeyEvent.KEYCODE_DPAD_DOWN -> 1f
+            else -> 0f
+        }
+        if (dx == 0f && dy == 0f) return
         ensureCursorPosition()
-        val px = CURSOR_TAP_NUDGE_DP * resources.displayMetrics.density
-        advanceCursor(dxSign * px, dySign * px)
+        val px = CURSOR_TAP_STEP_DP * resources.displayMetrics.density
+        advanceCursor(dx * px, dy * px)
         noteCursorActivity()
     }
 
@@ -2049,11 +2062,13 @@ class MainActivity : AppCompatActivity() {
         const val SETTING_RESUME = 6
         const val CURSOR_CLICK_DELAY_MS = 50L
         const val CURSOR_HOVER_INTERVAL_MS = 900L
-        const val CURSOR_MOVE_HOVER_INTERVAL_MS = 120L
-        const val CURSOR_MOVE_WAKE_INTERVAL_MS = 120L
+        const val CURSOR_MOVE_WAKE_INTERVAL_MS = 800L
         const val CURSOR_SCROLL_INTERVAL_MS = 90L
-        const val CURSOR_SPEED_DP_PER_SEC = 400f
-        const val CURSOR_TAP_NUDGE_DP = 5f
+        const val CURSOR_SPEED_DP_PER_SEC = 180f
+        const val CURSOR_MAX_FRAME_STEP_DP = 4f
+        const val CURSOR_MAX_FRAME_DT_SEC = 0.025f
+        const val CURSOR_FIRST_FRAME_DT_SEC = 1f / 60f
+        const val CURSOR_TAP_STEP_DP = 2f
         const val FULLSCREEN_IDLE_TIMEOUT_MS = 3000L
         const val FULLSCREEN_WATCH_INTERVAL_MS = 250L
     }

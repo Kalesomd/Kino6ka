@@ -725,7 +725,10 @@
   // Движение курсора в fullscreen: показываем все элементы и раскрываем
   // контролы PlayerJS в точке курсора.
   function fullscreenWake(fx, fy) {
-    setFullscreenUiHidden(false);
+    // Полную очистку корней делаем только при реальном снятии скрытия:
+    // при периодическом пробуждении контролов лишние обходы DOM не нужны.
+    var html = document.documentElement;
+    if (html && html.classList.contains('tv-fs-idle')) setFullscreenUiHidden(false);
     var x = (Number(fx) || 0.5) * window.innerWidth;
     var y = (Number(fy) || 0.5) * window.innerHeight;
     wakePlayerControlsAt(x, y);
