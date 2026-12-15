@@ -689,6 +689,49 @@
     return true;
   }
 
+  // В полноэкранном режиме по бездействию скрываем все элементы плеера
+  // (контролы PlayerJS, таймлайн, бейдж времени, центральную кнопку), кроме
+  // самого видео/iframe. Движение курсора снимает класс и раскрывает панель.
+  function setFullscreenUiHidden(hidden) {
+    var html = document.documentElement;
+    var oldRoots = document.querySelectorAll('.tv-fs-root');
+    for (var i = 0; i < oldRoots.length; i++) {
+      oldRoots[i].classList.remove('tv-fs-root');
+      var keeps = oldRoots[i].querySelectorAll('.tv-fs-keep');
+      for (var j = 0; j < keeps.length; j++) keeps[j].classList.remove('tv-fs-keep');
+    }
+    if (!hidden) {
+      if (html) html.classList.remove('tv-fs-idle');
+      return;
+    }
+    var root = document.fullscreenElement || document.querySelector('#oframecdnplayer');
+    if (!root) {
+      if (html) html.classList.remove('tv-fs-idle');
+      return;
+    }
+    root.classList.add('tv-fs-root');
+    var video = document.querySelector('video');
+    var kids = root.children;
+    for (var k = 0; k < kids.length; k++) {
+      var child = kids[k];
+      var tag = (child.tagName || '').toUpperCase();
+      var keep = tag === 'STYLE' || tag === 'SCRIPT' || child.id === 'pjsfrrscdnplayer' ||
+        (video && (child === video || (child.contains && child.contains(video))));
+      if (keep) child.classList.add('tv-fs-keep');
+    }
+    if (html) html.classList.add('tv-fs-idle');
+  }
+
+  // Движение курсора в fullscreen: показываем все элементы и раскрываем
+  // контролы PlayerJS в точке курсора.
+  function fullscreenWake(fx, fy) {
+    setFullscreenUiHidden(false);
+    var x = (Number(fx) || 0.5) * window.innerWidth;
+    var y = (Number(fy) || 0.5) * window.innerHeight;
+    wakePlayerControlsAt(x, y);
+    return true;
+  }
+
   // PlayerJS не даёт классов кнопкам, поэтому находим кликабельные элементы
   // по курсору и размеру и делаем их доступными для D-pad.
   function enhancePlayerControls() {
@@ -2212,7 +2255,9 @@
       + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::before,'
       + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}'
       + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::before{top:0;}'
-      + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{bottom:0;}';
+      + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{bottom:0;}'
+      // Бездействие в fullscreen: скрываем все оверлеи плеера, оставляя видео/iframe.
+      + 'html.tv-fs-idle .tv-fs-root > *:not(.tv-fs-keep){display:none!important;}';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -2484,6 +2529,11 @@
 
   document.addEventListener('touchstart', function () {
     if (!document.body) return;
+    // В режиме курсора клики приходят синтетическими touch-событиями из
+    // Kotlin (клик курсора). Их нельзя принимать за касание пальцем и
+    // переключать страницу в tv-touch: иначе меняются высоты тач-целей и
+    // вёрстка прыгает под курсором (плеер уезжает вниз на первом клике).
+    if (CONFIG.cursorControl) return;
     try { localStorage.setItem('tv:touch', '1'); } catch (e) { /* ignore */ }
     document.body.classList.remove('tv-dpad');
     document.body.classList.add('tv-touch');
@@ -2531,9 +2581,11 @@
   var videoTapStart = null;
   var videoTapTimer = 0;
   var videoLastTapAt = 0;
+  var videoLastTapX = 0;
+  var videoLastTapY = 0;
 
   function isVideoTouchArea(x, y) {
-    var player = playerElement();
+    var player = activePlayerRoot();
     if (!player) return false;
     var rect = player.getBoundingClientRect();
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
@@ -2560,15 +2612,19 @@
 
   function onVideoTouchStart(event) {
     videoTapStart = null;
-    var player = playerElement();
+    var player = activePlayerRoot();
     if (!player || !event.touches || event.touches.length !== 1) return;
-    var target = event.target;
-    if (target && target.closest && target.closest('[data-tv-control]')) return;
-    if (target && isPlayerMenuTarget(target, player)) return;
-
     var touch = event.touches[0];
-    if (!isVideoTouchArea(touch.clientX, touch.clientY)) return;
-    videoTapStart = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+    var now = Date.now();
+    var secondTap = videoLastTapAt > 0 && now - videoLastTapAt <= 420 &&
+      Math.abs(touch.clientX - videoLastTapX) <= 24 &&
+      Math.abs(touch.clientY - videoLastTapY) <= 24;
+    if (!secondTap) {
+      var target = event.target;
+      if (target && isPlayerMenuTarget(target, player)) return;
+      if (!isVideoTouchArea(touch.clientX, touch.clientY)) return;
+    }
+    videoTapStart = { x: touch.clientX, y: touch.clientY, time: now };
   }
 
   function onVideoTouchEnd(event) {
@@ -2584,13 +2640,15 @@
 
     if (event.cancelable) event.preventDefault();
     event.stopPropagation();
-    handleVideoTap();
+    handleVideoTap(touch.clientX, touch.clientY);
   }
 
-  function handleVideoTap() {
+  function handleVideoTap(x, y) {
     var now = Date.now();
-    if (now - videoLastTapAt < 320) {
+    if (now - videoLastTapAt < 420) {
       videoLastTapAt = 0;
+      videoLastTapX = 0;
+      videoLastTapY = 0;
       if (videoTapTimer) {
         window.clearTimeout(videoTapTimer);
         videoTapTimer = 0;
@@ -2599,40 +2657,76 @@
       return;
     }
     videoLastTapAt = now;
+    videoLastTapX = Number(x) || 0;
+    videoLastTapY = Number(y) || 0;
     if (videoTapTimer) window.clearTimeout(videoTapTimer);
     videoTapTimer = window.setTimeout(function () {
       videoTapTimer = 0;
       videoLastTapAt = 0;
+      videoLastTapX = 0;
+      videoLastTapY = 0;
       media('toggle');
       wakePlayerControls();
     }, 280);
   }
 
   function requestFullscreenToggle() {
-    if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
+    // Выход из DOM-fullscreen не требует жеста.
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen();
+        return;
+      }
+    } catch (e) {
+      /* попробуем через кнопку/хост ниже */
+    }
+    // Вход: внутри обработчика касания сохраняется пользовательский жест.
+    // Сначала раскрываем/размечаем панель PlayerJS (если она была скрыта),
+    // затем кликаем штатную кнопку полноэкранного режима.
+    wakePlayerControls();
+    enhancePlayerControls();
+    var btn = document.querySelector('[data-tv-fullscreen]');
+    if (btn && typeof btn.click === 'function') {
       try {
-        window.tvHost.postMessage(JSON.stringify({ type: 'fullscreen' }));
+        btn.click();
         return;
       } catch (e) {
         /* fallback ниже */
       }
     }
-    var player = playerElement();
+    // Если кнопка ещё не размечена — запрашиваем fullscreen у контейнера
+    // плеера напрямую.
+    var root = document.querySelector('#oframecdnplayer') || activePlayerRoot();
     try {
-      if (document.fullscreenElement) {
-        document.exitFullscreen();
-      } else if (player && player.requestFullscreen) {
-        player.requestFullscreen();
+      if (root && root.requestFullscreen) {
+        root.requestFullscreen();
+        return;
       }
     } catch (e) {
-      /* ignore */
+      /* fallback ниже */
+    }
+    var video = document.querySelector('video');
+    try {
+      if (video && typeof video.webkitEnterFullscreen === 'function') {
+        video.webkitEnterFullscreen();
+        return;
+      }
+    } catch (e) {
+      /* fallback ниже */
+    }
+    if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
+      try {
+        window.tvHost.postMessage(JSON.stringify({ type: 'fullscreen' }));
+      } catch (e) {
+        /* ignore */
+      }
     }
   }
 
   // Касание в плеере: сразу размечаем кнопки (шестерёнку нужно поймать
   // до click и до жеста паузы), затем ещё раз — для появившегося меню.
   document.addEventListener('touchstart', function (event) {
-    var player = playerElement();
+    var player = activePlayerRoot();
     if (!player || !player.contains(event.target)) return;
     enhancePlayerControls();
     updateCenterPlay();
@@ -2775,6 +2869,8 @@
   window.__tvPlayerInfo = playerInfo;
   window.__tvSetTranslator = setTranslator;
   window.__tvCursorHover = cursorHover;
+  window.__tvSetFullscreenUiHidden = setFullscreenUiHidden;
+  window.__tvFullscreenWake = fullscreenWake;
   window.__tvSetVolume = setVolume;
   window.__tvSetQuality = setQuality;
   window.__tvSeekTo = seekTo;

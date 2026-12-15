@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -83,6 +84,15 @@ class MainActivity : AppCompatActivity() {
     private var cursorX = 0f
     private var cursorY = 0f
     private var cursorInitialized = false
+    private val cursorKeys = booleanArrayOf(false, false, false, false) // up, down, left, right
+    private var cursorFrameScheduled = false
+    private var cursorLastFrameNs = 0L
+    private var cursorLastHoverAt = 0L
+    private var cursorLastScrollAt = 0L
+    private var fullscreenUiHidden = false
+    private var wasFullscreenActive = false
+    private var lastFullscreenActivityAt = 0L
+    private var lastFullscreenWakeAt = 0L
     private var settingsOpen = false
 
     private var documentStartFilter = false
@@ -264,6 +274,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.post { updateCursorVisibility() }
         menuHandler.postDelayed(cursorHoverRunnable, CURSOR_HOVER_INTERVAL_MS)
+        menuHandler.postDelayed(fullscreenUiRunnable, FULLSCREEN_WATCH_INTERVAL_MS)
 
         remoteRules.fetchAsync(rules.remoteRulesUrl, rules.remoteRulesSha256)
 
@@ -321,35 +332,61 @@ class MainActivity : AppCompatActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // Режим курсора: D-pad двигает курсор по экрану, OK кликает в нём.
-        // Меню/диалоги/полноэкранное видео и клавиатура этот режим не трогают
-        // (cursorModeActive учитывает их выше по приоритетам).
-        if (cursorModeActive() && event.action == KeyEvent.ACTION_DOWN) {
+        // Режим курсора: D-pad плавно двигает курсор по экрану (покадрово,
+        // без ускорения и инерции), OK кликает в нём. В fullscreen курсор
+        // тоже работает; бездействие скрывает все элементы, движение — будит.
+        // Работа в fullscreen без курсора (или любая клавиша): показываем
+        // скрытые элементы и продлеваем таймер бездействия.
+        if (isFullscreenActive() && event.action == KeyEvent.ACTION_DOWN &&
+            !cursorModeActive()) {
+            noteFullscreenActivity()
+        }
+
+        if (cursorModeActive()) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    moveCursor(0f, -1f, event.repeatCount)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    moveCursor(0f, 1f, event.repeatCount)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    moveCursor(-1f, 0f, event.repeatCount)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    moveCursor(1f, 0f, event.repeatCount)
-                    return true
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        noteFullscreenActivity()
+                        val dx = when (event.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> -1f
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> 1f
+                            else -> 0f
+                        }
+                        val dy = when (event.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP -> -1f
+                            KeyEvent.KEYCODE_DPAD_DOWN -> 1f
+                            else -> 0f
+                        }
+                        if (event.repeatCount == 0) {
+                            nudgeCursor(dx, dy)
+                        }
+                        setCursorDirection(event.keyCode, true)
+                        return true
+                    } else if (event.action == KeyEvent.ACTION_UP) {
+                        setCursorDirection(event.keyCode, false)
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER,
                 -> {
-                    if (event.repeatCount == 0) clickAtCursor()
-                    return true
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        noteFullscreenActivity()
+                        clickAtCursor()
+                        return true
+                    }
+                    if (event.action == KeyEvent.ACTION_UP) return true
                 }
             }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            // Отпускание клавиши при уже неактивном курсоре — просто гасим
+            // возможное направление, чтобы движение не «залипло».
+            setCursorDirection(event.keyCode, false)
         }
 
         // Нативный фокус на иконке меню: OK открывает меню. Любая стрелка
@@ -448,7 +485,10 @@ class MainActivity : AppCompatActivity() {
             }
             return true
         }
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) onScreenTouched()
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            onScreenTouched()
+            if (isFullscreenActive()) noteFullscreenActivity()
+        }
 
         if (isFullscreenActive()) {
             val bottomZone = ev.y > resources.displayMetrics.heightPixels * FULLSCREEN_CONTROLS_ZONE
@@ -552,6 +592,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        clearCursorDirections()
         webView.evaluateJavascript("window.__tvSendProgress&&window.__tvSendProgress(true);", null)
         webView.onPause()
         super.onPause()
@@ -820,19 +861,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCursorVisibility() {
         if (!::cursorView.isInitialized) return
-        // Курсор остаётся видимым и в полноэкранном видео: он лежит поверх
-        // fullscreen_container (см. layout) и кликает по контролам плеера.
-        val show = settings.cursorControl && !drawerOpen && !editableFocused
+        // Курсор лежит поверх fullscreen_container и остаётся активным в
+        // полноэкранном видео; при бездействии в fullscreen скрывается вместе
+        // с остальными элементами и возвращается при движении.
+        val show = settings.cursorControl && !drawerOpen && !editableFocused &&
+            !(fullscreenUiHidden && isFullscreenActive())
         cursorView.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
             ensureCursorPosition()
             placeCursor()
+        } else {
+            clearCursorDirections()
         }
     }
 
-    // Наведение курсором на нижнюю зону плеера (таймлайн/панель) должно
-    // раскрывать скрытые контролы PlayerJS. JS сам проверяет попадание в
-    // игровую область и вызывает wakePlayerControls() в точке курсора.
+    private fun cursorFractions(): Pair<Float, Float> {
+        val w = webView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = webView.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        if (w <= 0 || h <= 0) return Pair(0.5f, 0.5f)
+        return Pair(
+            (cursorX / w).coerceIn(0f, 1f),
+            (cursorY / h).coerceIn(0f, 1f),
+        )
+    }
+
+    // Наведение курсором на нижнюю зону плеера (таймлайн/панель) в обычном
+    // окне раскрывает скрытые контролы PlayerJS; в fullscreen контролы
+    // пробуждаются любым движением курсора и скрываются после бездействия.
     private val cursorHoverRunnable = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed) {
@@ -842,18 +897,103 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkCursorHover() {
-        if (!::webView.isInitialized || !::cursorView.isInitialized) return
-        if (!cursorModeActive() || cursorView.visibility != View.VISIBLE) return
-        val w = webView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val h = webView.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        if (w <= 0 || h <= 0) return
-        val fx = (cursorX / w).coerceIn(0f, 1f)
-        val fy = (cursorY / h).coerceIn(0f, 1f)
+    private val fullscreenUiRunnable = object : Runnable {
+        override fun run() {
+            if (!isFinishing && !isDestroyed) {
+                updateFullscreenState()
+                if (isFullscreenActive() && !drawerOpen && !fullscreenUiHidden &&
+                    !anyCursorKey() &&
+                    SystemClock.uptimeMillis() - lastFullscreenActivityAt >=
+                    FULLSCREEN_IDLE_TIMEOUT_MS) {
+                    hideFullscreenUi()
+                }
+                menuHandler.postDelayed(this, FULLSCREEN_WATCH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun updateFullscreenState() {
+        val active = isFullscreenActive()
+        if (active == wasFullscreenActive) return
+        wasFullscreenActive = active
+        fullscreenUiHidden = false
+        if (active) {
+            lastFullscreenActivityAt = SystemClock.uptimeMillis()
+        }
+        updateCursorVisibility()
+        updateMenuButton()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "window.__tvSetFullscreenUiHidden && window.__tvSetFullscreenUiHidden(false);",
+                null,
+            )
+        }
+    }
+
+    private fun noteFullscreenActivity() {
+        if (!isFullscreenActive()) return
+        lastFullscreenActivityAt = SystemClock.uptimeMillis()
+        if (fullscreenUiHidden) showFullscreenUi() else wakeFullscreenControls()
+    }
+
+    private fun showFullscreenUi() {
+        if (!isFullscreenActive()) return
+        val wasHidden = fullscreenUiHidden
+        fullscreenUiHidden = false
+        lastFullscreenActivityAt = SystemClock.uptimeMillis()
+        updateCursorVisibility()
+        updateMenuButton()
+        if (wasHidden) wakeFullscreenControls(force = true)
+    }
+
+    private fun hideFullscreenUi() {
+        if (!isFullscreenActive() || fullscreenUiHidden) return
+        fullscreenUiHidden = true
+        clearCursorDirections()
+        updateCursorVisibility()
+        updateMenuButton()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "window.__tvSetFullscreenUiHidden && window.__tvSetFullscreenUiHidden(true);",
+                null,
+            )
+        }
+    }
+
+    private fun wakeFullscreenControls(force: Boolean = false) {
+        if (!isFullscreenActive() || !::webView.isInitialized) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastFullscreenWakeAt < CURSOR_MOVE_WAKE_INTERVAL_MS) return
+        lastFullscreenWakeAt = now
+        val f = cursorFractions()
         webView.evaluateJavascript(
-            "window.__tvCursorHover && window.__tvCursorHover($fx,$fy);",
+            "window.__tvFullscreenWake && window.__tvFullscreenWake(${f.first},${f.second});",
             null,
         )
+    }
+
+    private fun checkCursorHover() {
+        if (!::webView.isInitialized || !::cursorView.isInitialized) return
+        if (isFullscreenActive()) return
+        if (!cursorModeActive() || cursorView.visibility != View.VISIBLE) return
+        val f = cursorFractions()
+        webView.evaluateJavascript(
+            "window.__tvCursorHover && window.__tvCursorHover(${f.first},${f.second});",
+            null,
+        )
+    }
+
+    private fun noteCursorActivity() {
+        if (isFullscreenActive()) {
+            lastFullscreenActivityAt = SystemClock.uptimeMillis()
+            if (fullscreenUiHidden) showFullscreenUi() else wakeFullscreenControls()
+        } else {
+            val now = SystemClock.uptimeMillis()
+            if (now - cursorLastHoverAt >= CURSOR_MOVE_HOVER_INTERVAL_MS) {
+                cursorLastHoverAt = now
+                checkCursorHover()
+            }
+        }
     }
 
     private fun ensureCursorPosition() {
@@ -871,24 +1011,96 @@ class MainActivity : AppCompatActivity() {
         cursorView.translationY = cursorY
     }
 
-    private fun moveCursor(dxSign: Float, dySign: Float, repeatCount: Int) {
+    private fun setCursorDirection(keyCode: Int, pressed: Boolean) {
+        val index = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> 0
+            KeyEvent.KEYCODE_DPAD_DOWN -> 1
+            KeyEvent.KEYCODE_DPAD_LEFT -> 2
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 3
+            else -> return
+        }
+        cursorKeys[index] = pressed
+        if (pressed && !cursorFrameScheduled) {
+            cursorFrameScheduled = true
+            cursorLastFrameNs = 0L
+            Choreographer.getInstance().postFrameCallback(cursorFrameCallback)
+        }
+    }
+
+    private fun anyCursorKey(): Boolean =
+        cursorKeys[0] || cursorKeys[1] || cursorKeys[2] || cursorKeys[3]
+
+    private fun clearCursorDirections() {
+        for (i in cursorKeys.indices) cursorKeys[i] = false
+        cursorLastFrameNs = 0L
+    }
+
+    // Плавное покадровое движение: постоянная скорость, без ускорения и без
+    // инерции после отпускания клавиши. JS-вызовы (hover/полноэкранное
+    // пробуждение) троттлятся, чтобы не дёргать курсор на каждом шаге.
+    private val cursorFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            cursorFrameScheduled = false
+            if (!cursorModeActive()) {
+                clearCursorDirections()
+                return
+            }
+            var dx = 0f
+            var dy = 0f
+            if (cursorKeys[0]) dy -= 1f
+            if (cursorKeys[1]) dy += 1f
+            if (cursorKeys[2]) dx -= 1f
+            if (cursorKeys[3]) dx += 1f
+            if (dx == 0f && dy == 0f) {
+                cursorLastFrameNs = 0L
+                return
+            }
+            if (isFullscreenActive() && fullscreenUiHidden) showFullscreenUi()
+            val dt = if (cursorLastFrameNs == 0L) 0f else
+                ((frameTimeNanos - cursorLastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            cursorLastFrameNs = frameTimeNanos
+            if (dt > 0f) {
+                val norm = if (dx != 0f && dy != 0f) 0.70710678f else 1f
+                val px = CURSOR_SPEED_DP_PER_SEC * resources.displayMetrics.density * dt * norm
+                advanceCursor(dx * px, dy * px)
+                noteCursorActivity()
+            }
+            cursorFrameScheduled = true
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun nudgeCursor(dxSign: Float, dySign: Float) {
+        if (dxSign == 0f && dySign == 0f) return
+        ensureCursorPosition()
+        val px = CURSOR_TAP_NUDGE_DP * resources.displayMetrics.density
+        advanceCursor(dxSign * px, dySign * px)
+        noteCursorActivity()
+    }
+
+    private fun advanceCursor(dxPx: Float, dyPx: Float) {
         ensureCursorPosition()
         val maxX = (webView.width - 1).coerceAtLeast(0).toFloat()
         val maxY = (webView.height - 1).coerceAtLeast(0).toFloat()
-        val base = 22f * resources.displayMetrics.density
-        val step = base * (1f + minOf(repeatCount, 12) * 0.18f)
-        val newX = (cursorX + dxSign * step).coerceIn(0f, maxX)
-        val newY = (cursorY + dySign * step).coerceIn(0f, maxY)
-        if (newX == cursorX && dxSign != 0f) {
-            scrollPageBy(dxSign, 0f, step)
-        }
-        if (newY == cursorY && dySign != 0f) {
-            scrollPageBy(0f, dySign, step)
-        }
+        val oldX = cursorX
+        val oldY = cursorY
+        val newX = (cursorX + dxPx).coerceIn(0f, maxX)
+        val newY = (cursorY + dyPx).coerceIn(0f, maxY)
+        var scrollX = 0f
+        var scrollY = 0f
+        if (newX == oldX && dxPx != 0f) scrollX = if (dxPx > 0f) 1f else -1f
+        if (newY == oldY && dyPx != 0f) scrollY = if (dyPx > 0f) 1f else -1f
         cursorX = newX
         cursorY = newY
         placeCursor()
-        checkCursorHover()
+        if (scrollX != 0f || scrollY != 0f) scrollPageEdge(scrollX, scrollY)
+    }
+
+    private fun scrollPageEdge(dxSign: Float, dySign: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (now - cursorLastScrollAt < CURSOR_SCROLL_INTERVAL_MS) return
+        cursorLastScrollAt = now
+        scrollPageBy(dxSign, dySign, 22f * resources.displayMetrics.density)
     }
 
     // webView.scrollBy() на 800×454 не прокручивает страницу (проверено),
@@ -908,6 +1120,7 @@ class MainActivity : AppCompatActivity() {
     private fun clickAtCursor() {
         ensureCursorPosition()
         placeCursor()
+        noteFullscreenActivity()
         val target: View = (cursorView.parent as? View) ?: webView
         val downTime = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, cursorX, cursorY, 0)
@@ -1088,7 +1301,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateMenuButton() {
-        menuButton.isVisible = drawerOpen || !hasTouchscreen || !videoPlaying || menuRevealedByTouch
+        val baseVisible = drawerOpen || !hasTouchscreen || !videoPlaying || menuRevealedByTouch
+        menuButton.isVisible = baseVisible && !(fullscreenUiHidden && isFullscreenActive())
     }
 
     private fun focusMenuButton() {
@@ -1835,5 +2049,12 @@ class MainActivity : AppCompatActivity() {
         const val SETTING_RESUME = 6
         const val CURSOR_CLICK_DELAY_MS = 50L
         const val CURSOR_HOVER_INTERVAL_MS = 900L
+        const val CURSOR_MOVE_HOVER_INTERVAL_MS = 120L
+        const val CURSOR_MOVE_WAKE_INTERVAL_MS = 120L
+        const val CURSOR_SCROLL_INTERVAL_MS = 90L
+        const val CURSOR_SPEED_DP_PER_SEC = 400f
+        const val CURSOR_TAP_NUDGE_DP = 5f
+        const val FULLSCREEN_IDLE_TIMEOUT_MS = 3000L
+        const val FULLSCREEN_WATCH_INTERVAL_MS = 250L
     }
 }
