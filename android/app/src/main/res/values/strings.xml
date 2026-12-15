@@ -6,6 +6,9 @@
 
     <string name="settings_title">Настройки</string>
     <string name="settings_seek_step">Шаг перемотки: %1$d с</string>
+    <string name="settings_resume_feature">Функция «Продолжить просмотр»: %1$s</string>
+    <string name="settings_feature_on">включена</string>
+    <string name="settings_feature_off">выключена</string>
     <string name="settings_resume_rewind">Откат при продолжении: %1$d с</string>
     <string name="settings_subtitle_scale">Размер субтитров: %1$d%%</string>
     <string name="settings_mirror_mode">Смена зеркал: %1$s</string>

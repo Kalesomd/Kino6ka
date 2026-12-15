@@ -213,6 +213,10 @@
                             style="@style/DrawerItem" />
 
                         <TextView
+                            android:id="@+id/drawer_set_resume"
+                            style="@style/DrawerItem" />
+
+                        <TextView
                             android:id="@+id/drawer_set_rewind"
                             style="@style/DrawerItem" />
 

@@ -72,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerMainPanel: View
     private lateinit var drawerSettingsPanel: View
     private lateinit var drawerSetSeek: TextView
+    private lateinit var drawerSetResume: TextView
     private lateinit var drawerSetRewind: TextView
     private lateinit var drawerSetSubtitles: TextView
     private lateinit var drawerSetMirror: TextView
@@ -193,7 +194,9 @@ class MainActivity : AppCompatActivity() {
                 pageFullscreen = fullscreen
                 updateCursorVisibility()
             },
-            onProgress = { progress -> playbackTracker.onProgress(progress) },
+            onProgress = { progress ->
+                if (settings.resumeEnabled) playbackTracker.onProgress(progress)
+            },
             onFocusMenu = { focusMenuButton() },
             onPlayerMenu = { showPlayerDialog() },
             onSeekDialog = { openSeekDialog() },
@@ -269,7 +272,7 @@ class MainActivity : AppCompatActivity() {
 
         if (savedInstanceState == null) {
             mirrorManager.beginStartup()
-            val resume = resumeStore.latest()
+            val resume = if (settings.resumeEnabled) resumeStore.latest() else null
             if (resume != null && settings.autoplayResume) {
                 pendingResume = resume
                 mirrorManager.rememberAttempt(resume.url)
@@ -591,6 +594,7 @@ class MainActivity : AppCompatActivity() {
         drawerMainPanel = findViewById(R.id.drawer_main_panel)
         drawerSettingsPanel = findViewById(R.id.drawer_settings_panel)
         drawerSetSeek = findViewById(R.id.drawer_set_seek)
+        drawerSetResume = findViewById(R.id.drawer_set_resume)
         drawerSetRewind = findViewById(R.id.drawer_set_rewind)
         drawerSetSubtitles = findViewById(R.id.drawer_set_subtitles)
         drawerSetMirror = findViewById(R.id.drawer_set_mirror)
@@ -608,7 +612,7 @@ class MainActivity : AppCompatActivity() {
         settingsDrawerItems.clear()
         settingsDrawerItems.addAll(
             listOf(
-                drawerSetSeek, drawerSetRewind, drawerSetSubtitles,
+                drawerSetSeek, drawerSetResume, drawerSetRewind, drawerSetSubtitles,
                 drawerSetMirror, drawerSetAutoplay, drawerSetCursor, drawerSetBack,
             ),
         )
@@ -616,6 +620,7 @@ class MainActivity : AppCompatActivity() {
         drawerItems.addAll(mainDrawerItems)
 
         drawerResume.setOnClickListener {
+            if (!settings.resumeEnabled) return@setOnClickListener
             val entry = resumeStore.latest() ?: return@setOnClickListener
             closeDrawer()
             startResume(entry)
@@ -632,6 +637,7 @@ class MainActivity : AppCompatActivity() {
             showSettingsSection()
         }
         drawerSetSeek.setOnClickListener { cycleSetting(SETTING_SEEK) }
+        drawerSetResume.setOnClickListener { cycleSetting(SETTING_RESUME) }
         drawerSetRewind.setOnClickListener { cycleSetting(SETTING_REWIND) }
         drawerSetSubtitles.setOnClickListener { cycleSetting(SETTING_SUBTITLES) }
         drawerSetMirror.setOnClickListener { cycleSetting(SETTING_MIRROR) }
@@ -725,6 +731,18 @@ class MainActivity : AppCompatActivity() {
     private fun updateSettingsRows() {
         if (!::drawerSetSeek.isInitialized) return
         drawerSetSeek.text = getString(R.string.settings_seek_step, settings.seekStepSeconds)
+        drawerSetResume.text = getString(
+            R.string.settings_resume_feature,
+            getString(
+                if (settings.resumeEnabled) {
+                    R.string.settings_feature_on
+                } else {
+                    R.string.settings_feature_off
+                },
+            ),
+        )
+        drawerSetRewind.isVisible = settings.resumeEnabled
+        drawerSetAutoplay.isVisible = settings.resumeEnabled
         drawerSetRewind.text =
             getString(R.string.settings_resume_rewind, settings.resumeRewindSeconds)
         drawerSetSubtitles.text =
@@ -776,6 +794,10 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         SettingsStore.MIRROR_AUTO_STARTUP
                     }
+            }
+            SETTING_RESUME -> {
+                settings.resumeEnabled = !settings.resumeEnabled
+                updateResumeItem()
             }
             SETTING_AUTOPLAY -> settings.autoplayResume = !settings.autoplayResume
             SETTING_CURSOR -> {
@@ -943,7 +965,7 @@ class MainActivity : AppCompatActivity() {
     /* ---------- Продолжить просмотр (FR-4) ---------- */
 
     private fun updateResumeItem() {
-        val entry = resumeStore.latest()
+        val entry = if (settings.resumeEnabled) resumeStore.latest() else null
         if (entry == null) {
             drawerResume.isVisible = false
             return
@@ -957,6 +979,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showResumePrompt(entry: ResumeEntry) {
+        if (!settings.resumeEnabled) return
         AlertDialog.Builder(this)
             .setTitle(R.string.resume_title)
             .setMessage(
@@ -972,11 +995,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startResume(entry: ResumeEntry) {
+        if (!settings.resumeEnabled) return
         pendingResume = entry
         webView.loadUrl(entry.url)
     }
 
     private fun applyPendingResume(url: String) {
+        if (!settings.resumeEnabled) {
+            pendingResume = null
+            return
+        }
         val entry = pendingResume ?: return
         if (!samePage(url, entry.url)) return
         pendingResume = null
@@ -1778,6 +1806,7 @@ class MainActivity : AppCompatActivity() {
         const val SETTING_MIRROR = 3
         const val SETTING_AUTOPLAY = 4
         const val SETTING_CURSOR = 5
+        const val SETTING_RESUME = 6
         const val CURSOR_CLICK_DELAY_MS = 50L
     }
 }

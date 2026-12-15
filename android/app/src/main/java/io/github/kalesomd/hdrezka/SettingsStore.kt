@@ -1,6 +1,8 @@
 package io.github.kalesomd.hdrezka
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 
 /**
  * Настройки приложения (FR-9). Хранятся в SharedPreferences, применяются
@@ -8,8 +10,19 @@ import android.content.Context
  */
 class SettingsStore(context: Context) {
 
-    private val prefs = context.applicationContext
+    private val appContext = context.applicationContext
+    private val prefs = appContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    // На ТВ управление курсором включено по умолчанию; на тач-устройствах
+    // (магнитолы/планшеты) — выключено, пока пользователь не включит вручную.
+    private val defaultCursorControl: Boolean by lazy {
+        val pm = appContext.packageManager
+        val uiMode = appContext.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            pm.hasSystemFeature("android.hardware.type.television") ||
+            uiMode == Configuration.UI_MODE_TYPE_TELEVISION
+    }
 
     var seekStepSeconds: Int
         get() = prefs.getInt(KEY_SEEK_STEP, DEFAULT_SEEK_STEP)
@@ -44,6 +57,13 @@ class SettingsStore(context: Context) {
             prefs.edit().putInt(KEY_MIRROR_MODE, safe).apply()
         }
 
+    /** Функция «Продолжить просмотр»: сохранение прогресса, подсказка и автозапуск. */
+    var resumeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_RESUME_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_RESUME_ENABLED, value).apply()
+        }
+
     var autoplayResume: Boolean
         get() = prefs.getBoolean(KEY_AUTOPLAY_RESUME, true)
         set(value) {
@@ -52,7 +72,11 @@ class SettingsStore(context: Context) {
 
     /** Управление курсором: D-pad двигает курсор мыши, OK кликает в нём. */
     var cursorControl: Boolean
-        get() = prefs.getBoolean(KEY_CURSOR_CONTROL, false)
+        get() = if (prefs.contains(KEY_CURSOR_CONTROL)) {
+            prefs.getBoolean(KEY_CURSOR_CONTROL, false)
+        } else {
+            defaultCursorControl
+        }
         set(value) {
             prefs.edit().putBoolean(KEY_CURSOR_CONTROL, value).apply()
         }
@@ -81,6 +105,7 @@ class SettingsStore(context: Context) {
         private const val KEY_RESUME_REWIND = "resume_rewind"
         private const val KEY_SUBTITLE_SCALE = "subtitle_scale"
         private const val KEY_MIRROR_MODE = "mirror_mode"
+        private const val KEY_RESUME_ENABLED = "resume_enabled"
         private const val KEY_AUTOPLAY_RESUME = "autoplay_resume"
         private const val KEY_CURSOR_CONTROL = "cursor_control"
         private const val KEY_LAST_MIRROR = "last_mirror"
