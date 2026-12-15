@@ -263,6 +263,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         webView.post { updateCursorVisibility() }
+        menuHandler.postDelayed(cursorHoverRunnable, CURSOR_HOVER_INTERVAL_MS)
 
         remoteRules.fetchAsync(rules.remoteRulesUrl, rules.remoteRulesSha256)
 
@@ -814,21 +815,45 @@ class MainActivity : AppCompatActivity() {
 
     /* ---------- Управление курсором ---------- */
 
-    private fun cursorModeActive(): Boolean {
-        if (!settings.cursorControl || drawerOpen || editableFocused) return false
-        if (::configurator.isInitialized && configurator.isFullscreen) return false
-        return !pageFullscreen
-    }
+    private fun cursorModeActive(): Boolean =
+        settings.cursorControl && !drawerOpen && !editableFocused
 
     private fun updateCursorVisibility() {
         if (!::cursorView.isInitialized) return
-        val show = settings.cursorControl && !drawerOpen && !editableFocused &&
-            !(::configurator.isInitialized && configurator.isFullscreen) && !pageFullscreen
+        // Курсор остаётся видимым и в полноэкранном видео: он лежит поверх
+        // fullscreen_container (см. layout) и кликает по контролам плеера.
+        val show = settings.cursorControl && !drawerOpen && !editableFocused
         cursorView.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
             ensureCursorPosition()
             placeCursor()
         }
+    }
+
+    // Наведение курсором на нижнюю зону плеера (таймлайн/панель) должно
+    // раскрывать скрытые контролы PlayerJS. JS сам проверяет попадание в
+    // игровую область и вызывает wakePlayerControls() в точке курсора.
+    private val cursorHoverRunnable = object : Runnable {
+        override fun run() {
+            if (!isFinishing && !isDestroyed) {
+                checkCursorHover()
+                menuHandler.postDelayed(this, CURSOR_HOVER_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun checkCursorHover() {
+        if (!::webView.isInitialized || !::cursorView.isInitialized) return
+        if (!cursorModeActive() || cursorView.visibility != View.VISIBLE) return
+        val w = webView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = webView.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        if (w <= 0 || h <= 0) return
+        val fx = (cursorX / w).coerceIn(0f, 1f)
+        val fy = (cursorY / h).coerceIn(0f, 1f)
+        webView.evaluateJavascript(
+            "window.__tvCursorHover && window.__tvCursorHover($fx,$fy);",
+            null,
+        )
     }
 
     private fun ensureCursorPosition() {
@@ -863,6 +888,7 @@ class MainActivity : AppCompatActivity() {
         cursorX = newX
         cursorY = newY
         placeCursor()
+        checkCursorHover()
     }
 
     // webView.scrollBy() на 800×454 не прокручивает страницу (проверено),
@@ -1808,5 +1834,6 @@ class MainActivity : AppCompatActivity() {
         const val SETTING_CURSOR = 5
         const val SETTING_RESUME = 6
         const val CURSOR_CLICK_DELAY_MS = 50L
+        const val CURSOR_HOVER_INTERVAL_MS = 900L
     }
 }

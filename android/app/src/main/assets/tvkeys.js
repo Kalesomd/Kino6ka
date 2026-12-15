@@ -637,12 +637,20 @@
 
   /* ---------- Панель управления плеером ---------- */
 
+  function activePlayerRoot() {
+    return document.fullscreenElement || playerElement();
+  }
+
   function wakePlayerControls() {
-    var player = playerElement();
+    var player = activePlayerRoot();
     if (!player) return;
     var rect = player.getBoundingClientRect();
-    var x = rect.left + rect.width / 2;
-    var y = rect.top + rect.height / 2;
+    wakePlayerControlsAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }
+
+  function wakePlayerControlsAt(x, y) {
+    var player = activePlayerRoot();
+    if (!player) return;
     var point = document.elementFromPoint(x, y) || player;
     var targets = [document, window, player, point];
     for (var i = 0; i < targets.length; i++) {
@@ -664,6 +672,21 @@
         }
       }
     }
+  }
+
+  // Наведение курсора на таймлайн/нижнюю панель плеера раскрывает скрытые
+  // контролы PlayerJS. Координаты приходят из Kotlin долями экрана.
+  function cursorHover(fx, fy) {
+    var player = activePlayerRoot();
+    if (!player) return false;
+    var rect = player.getBoundingClientRect();
+    if (rect.width < 50 || rect.height < 50) return false;
+    var x = (Number(fx) || 0) * window.innerWidth;
+    var y = (Number(fy) || 0) * window.innerHeight;
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
+    if (y < rect.top + rect.height * 0.68) return false;
+    wakePlayerControlsAt(x, y);
+    return true;
   }
 
   // PlayerJS не даёт классов кнопкам, поэтому находим кликабельные элементы
@@ -2751,6 +2774,7 @@
   window.__tvSendProgress = sendProgress;
   window.__tvPlayerInfo = playerInfo;
   window.__tvSetTranslator = setTranslator;
+  window.__tvCursorHover = cursorHover;
   window.__tvSetVolume = setVolume;
   window.__tvSetQuality = setQuality;
   window.__tvSeekTo = seekTo;
