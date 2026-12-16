@@ -87,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private val cursorKeys = booleanArrayOf(false, false, false, false) // up, down, left, right
     private var cursorFrameScheduled = false
     private var cursorLastFrameNs = 0L
+    private var cursorHoldStartNs = 0L
     private var cursorMovedThisPress = false
     private var cursorLastScrollAt = 0L
     private var fullscreenUiHidden = false
@@ -998,9 +999,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun placeCursor() {
-        // Остриё стрелки в drawable у верхнего левого угла — точка клика там же.
-        cursorView.translationX = cursorX
-        cursorView.translationY = cursorY
+        // В ic_cursor.xml вершина стрелки в точке (4,2) viewport 24 при
+        // размере 36dp — это (6dp,3dp) от левого верхнего угла ImageView.
+        // Сдвигаем картинку так, чтобы остриё совпадало с точкой клика
+        // (cursorX,cursorY): иначе клик уходит на 5×2 dp левее/выше видимой
+        // вершины и мелкие ссылки трудно нажать.
+        val density = resources.displayMetrics.density
+        cursorView.translationX = cursorX - CURSOR_TIP_X_DP * density
+        cursorView.translationY = cursorY - CURSOR_TIP_Y_DP * density
     }
 
     private fun setCursorDirection(keyCode: Int, pressed: Boolean): Boolean {
@@ -1012,6 +1018,11 @@ class MainActivity : AppCompatActivity() {
             else -> return false
         }
         val wasPressed = cursorKeys[index]
+        if (pressed && !anyCursorKey()) {
+            // Новое нажатие всегда стартует с медленной «точной» скорости;
+            // разгон идёт только пока клавиша удерживается.
+            cursorHoldStartNs = System.nanoTime()
+        }
         cursorKeys[index] = pressed
         if (pressed && !cursorFrameScheduled) {
             cursorFrameScheduled = true
@@ -1027,13 +1038,15 @@ class MainActivity : AppCompatActivity() {
     private fun clearCursorDirections() {
         for (i in cursorKeys.indices) cursorKeys[i] = false
         cursorLastFrameNs = 0L
+        cursorHoldStartNs = 0L
     }
 
-    // Плавное покадровое движение: постоянная скорость, без ускорения,
-    // рывков и инерции после отпускания клавиши. Шаг за кадр ограничен
-    // сверху, чтобы при просадке кадров на ТВ-приставке курсор не прыгал;
-    // во время движения не вызываем JS (только пробуждение fullscreen с
-    // редким троттлингом), поэтому UI-поток не дёргается.
+    // Плавное покадровое движение: медленный точный старт, мягкий разгон
+    // при удержании, без рывков и инерции после отпускания клавиши. Шаг за
+    // кадр ограничен сверху, чтобы при просадке кадров на ТВ-приставке
+    // курсор не прыгал; во время движения не вызываем JS (только
+    // пробуждение fullscreen с редким троттлингом), поэтому UI-поток не
+    // дёргается.
     private val cursorFrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             cursorFrameScheduled = false
@@ -1059,8 +1072,17 @@ class MainActivity : AppCompatActivity() {
             cursorLastFrameNs = frameTimeNanos
             if (dt > 0f) {
                 val norm = if (dx != 0f && dy != 0f) 0.70710678f else 1f
+                // Плавный разгон от точной скорости к крейсерской: короткие
+                // подстройки у мелких ссылок идут медленно, долгое удержание
+                // быстро пересекает экран. Скорость меняется покадрово без
+                // скачков; после отпускания движение сразу прекращается.
+                val holdSec = if (cursorHoldStartNs == 0L) 0f else
+                    ((frameTimeNanos - cursorHoldStartNs).coerceAtLeast(0L) / 1_000_000_000f)
+                val ramp = (holdSec / CURSOR_RAMP_SEC).coerceIn(0f, 1f)
+                val speedDp = CURSOR_START_SPEED_DP_PER_SEC +
+                    (CURSOR_SPEED_DP_PER_SEC - CURSOR_START_SPEED_DP_PER_SEC) * ramp
                 val stepDp = minOf(
-                    CURSOR_SPEED_DP_PER_SEC * dt,
+                    speedDp * dt,
                     CURSOR_MAX_FRAME_STEP_DP,
                 )
                 val px = stepDp * resources.displayMetrics.density * norm
@@ -2064,11 +2086,15 @@ class MainActivity : AppCompatActivity() {
         const val CURSOR_HOVER_INTERVAL_MS = 900L
         const val CURSOR_MOVE_WAKE_INTERVAL_MS = 800L
         const val CURSOR_SCROLL_INTERVAL_MS = 90L
-        const val CURSOR_SPEED_DP_PER_SEC = 180f
+        const val CURSOR_START_SPEED_DP_PER_SEC = 60f
+        const val CURSOR_SPEED_DP_PER_SEC = 200f
+        const val CURSOR_RAMP_SEC = 0.5f
         const val CURSOR_MAX_FRAME_STEP_DP = 4f
         const val CURSOR_MAX_FRAME_DT_SEC = 0.025f
         const val CURSOR_FIRST_FRAME_DT_SEC = 1f / 60f
         const val CURSOR_TAP_STEP_DP = 2f
+        const val CURSOR_TIP_X_DP = 6f
+        const val CURSOR_TIP_Y_DP = 3f
         const val FULLSCREEN_IDLE_TIMEOUT_MS = 3000L
         const val FULLSCREEN_WATCH_INTERVAL_MS = 250L
     }
