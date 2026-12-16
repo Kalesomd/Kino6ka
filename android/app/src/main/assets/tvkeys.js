@@ -651,6 +651,7 @@
   function wakePlayerControlsAt(x, y) {
     var player = activePlayerRoot();
     if (!player) return;
+    markTimelineDot(player);
     var point = document.elementFromPoint(x, y) || player;
     var targets = [document, window, player, point];
     for (var i = 0; i < targets.length; i++) {
@@ -786,6 +787,7 @@
     markPlayButton(player, playerRect);
     centerPlayBackground(player);
     markTimeElements(player, playerRect);
+    markTimelineDot(player);
     updateTimeBadge();
     updateCenterPlay();
   }
@@ -970,6 +972,30 @@
   // PlayerJS рисует текущее время и длительность двумя absolute-блоками,
   // которые на узком плеере накладываются друг на друга. Прячем их
   // и показываем одно аккуратное время в углу.
+  // PlayerJS ставит левый край 20-пиксельной точки текущей позиции
+  // (svg-эллипс) ровно на конец линии прогресса, не вычитая половину её
+  // ширины — точка визуально съезжает вправо от конца синей линии.
+  // Помечаем точку и сдвигаем её CSS-ом на -10px, чтобы центр эллипса
+  // совпадал с концом линии на любой позиции и при перемотке.
+  function markTimelineDot(player) {
+    if (!player || player.querySelector('[data-tv-timeline-dot]')) return;
+    var nodes = player.getElementsByTagName('pjsdiv');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.getAttribute('data-tv-timeline-dot')) continue;
+      var style = el.getAttribute('style') || '';
+      if (style.indexOf('pointer-events: none') === -1) continue;
+      if (style.indexOf('top: -10px') === -1) continue;
+      if (style.indexOf('height: 20px') === -1 || style.indexOf('width: 20px') === -1) continue;
+      if (!el.children || el.children.length !== 1) continue;
+      var child = el.children[0];
+      if ((child.tagName || '').toLowerCase() !== 'svg') continue;
+      var ellipses = child.getElementsByTagName('ellipse');
+      if (!ellipses || !ellipses.length) continue;
+      el.setAttribute('data-tv-timeline-dot', '1');
+    }
+  }
+
   function markTimeElements(player, playerRect) {
     var nodes = player.getElementsByTagName('*');
     var re = /^\/?\s*\d{1,2}:\d{2}(:\d{2})?$/;
@@ -1035,6 +1061,10 @@
       : '--:--';
     badge.textContent = formatClock(video.currentTime) + ' / ' + duration;
     badge.style.display = 'block';
+    // Точку позиции PlayerJS может пересоздать при смене качества/источника:
+    // проверяем часто (при наличии пометки querySelector сразу возвращает её).
+    var dotPlayer = playerElement();
+    if (dotPlayer) markTimelineDot(dotPlayer);
     // Периодически обновляем пометки: PlayerJS перерисовывает время,
     // а на тач-устройствах enhance вызывается реже.
     if (Date.now() - lastTimeMark > 1500) {
@@ -2245,6 +2275,9 @@
       + 'html body #player [data-tv-volume]::after,html body #player [data-tv-cc]::after,'
       + 'html body #player [data-tv-playbtn]::after{content:"";position:absolute;left:-3px;right:-3px;top:-8px;bottom:-8px;}'
       + 'html body #player [data-tv-seek]::after{content:"";position:absolute;left:0;right:0;top:-7px;bottom:-7px;}'
+      // Точка позиции PlayerJS (20×20) ставится левым краем на конец линии;
+      // сдвигаем на половину ширины, чтобы совпадал центр точки и конец линии.
+      + 'html body #player [data-tv-timeline-dot]{margin-left:-10px!important;}'
       // Шестерёнка и fullscreen у PlayerJS стоят на 31px при ширине 35px —
       // слегка раздвигаем, чтобы rect не перекрывались.
       + 'html body #player [data-tv-gear]{margin-left:-2px!important;}'
