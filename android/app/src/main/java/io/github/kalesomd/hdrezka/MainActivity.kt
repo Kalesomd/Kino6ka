@@ -90,6 +90,9 @@ class MainActivity : AppCompatActivity() {
     private var cursorHoldStartNs = 0L
     private var cursorMovedThisPress = false
     private var cursorLastScrollAt = 0L
+    private var cursorBlockScrollPending = false
+    private var cursorBlockScrollSeq = 0
+    private var cursorBlockLimitDir = 0
     private var fullscreenUiHidden = false
     private var wasFullscreenActive = false
     private var lastFullscreenActivityAt = 0L
@@ -1022,6 +1025,7 @@ class MainActivity : AppCompatActivity() {
             // Новое нажатие всегда стартует с медленной «точной» скорости;
             // разгон идёт только пока клавиша удерживается.
             cursorHoldStartNs = System.nanoTime()
+            cursorBlockLimitDir = 0
         }
         cursorKeys[index] = pressed
         if (pressed && !cursorFrameScheduled) {
@@ -1039,6 +1043,9 @@ class MainActivity : AppCompatActivity() {
         for (i in cursorKeys.indices) cursorKeys[i] = false
         cursorLastFrameNs = 0L
         cursorHoldStartNs = 0L
+        cursorBlockScrollSeq++
+        cursorBlockScrollPending = false
+        cursorBlockLimitDir = 0
     }
 
     // Плавное покадровое движение: медленный точный старт, мягкий разгон
@@ -1121,26 +1128,70 @@ class MainActivity : AppCompatActivity() {
         val oldY = cursorY
         val newX = (cursorX + dxPx).coerceIn(0f, maxX)
         val newY = (cursorY + dyPx).coerceIn(0f, maxY)
-        var scrollX = 0f
-        var scrollY = 0f
-        if (newX == oldX && dxPx != 0f) scrollX = if (dxPx > 0f) 1f else -1f
-        if (newY == oldY && dyPx != 0f) scrollY = if (dyPx > 0f) 1f else -1f
+        val hitX = newX == oldX && dxPx != 0f
+        val hitTop = newY == oldY && dyPx < 0f
+        val hitBottom = newY == oldY && dyPx > 0f
         cursorX = newX
         cursorY = newY
         placeCursor()
-        if (scrollX != 0f || scrollY != 0f) scrollPageEdge(scrollX, scrollY)
+        if (newY != oldY && dyPx != 0f) cursorBlockLimitDir = 0
+        if (isFullscreenActive()) return
+        if (hitX) scrollPageEdgeHorizontal(if (dxPx > 0f) 1f else -1f)
+        if (hitBottom) {
+            if (!cursorBlockScrollPending && cursorBlockLimitDir != 1) {
+                requestCursorBlockScroll(1)
+            }
+        } else if (hitTop) {
+            if (!cursorBlockScrollPending && cursorBlockLimitDir != -1) {
+                requestCursorBlockScroll(-1)
+            }
+        }
     }
 
-    private fun scrollPageEdge(dxSign: Float, dySign: Float) {
+    // Вертикальная прокрутка страницы блоками: блок — информация, которая
+    // целиком помещается в окно (window.innerHeight). При доводке курсора
+    // до нижнего края документ перелистывается на следующий экранный блок;
+    // после этого курсор переносится к началу нового блока (при движении
+    // вверх — к концу предыдущего), и его снова можно провести по блоку.
+    // Если страница уже внизу/вверху, повторные JS-вызовы не делаем.
+    private fun requestCursorBlockScroll(direction: Int) {
+        if (cursorBlockScrollPending || isFullscreenActive()) return
+        if (!::webView.isInitialized) return
+        cursorBlockScrollPending = true
+        val seq = ++cursorBlockScrollSeq
+        webView.evaluateJavascript(
+            "(function(){try{var y=window.scrollY||window.pageYOffset||0;" +
+                "var h=window.innerHeight||document.documentElement.clientHeight||0;" +
+                "window.scrollBy(0,${if (direction > 0) 1 else -1}*h);" +
+                "var n=window.scrollY||window.pageYOffset||0;" +
+                "return Math.round((n-y)*100)/100;}catch(e){return 0;}})()",
+        ) { value ->
+            if (seq != cursorBlockScrollSeq) return@evaluateJavascript
+            cursorBlockScrollPending = false
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val moved = value?.trim()?.toDoubleOrNull() ?: 0.0
+            if ((direction > 0 && moved > 1.0) || (direction < 0 && moved < -1.0)) {
+                val maxY = (webView.height - 1).coerceAtLeast(0).toFloat()
+                cursorY = if (direction > 0) 0f else maxY
+                placeCursor()
+                cursorBlockLimitDir = 0
+            } else {
+                cursorBlockLimitDir = direction
+            }
+        }
+    }
+
+    private fun scrollPageEdgeHorizontal(dxSign: Float) {
         val now = SystemClock.uptimeMillis()
         if (now - cursorLastScrollAt < CURSOR_SCROLL_INTERVAL_MS) return
         cursorLastScrollAt = now
-        scrollPageBy(dxSign, dySign, 22f * resources.displayMetrics.density)
+        scrollPageBy(dxSign, 0f, 22f * resources.displayMetrics.density)
     }
 
     // webView.scrollBy() на 800×454 не прокручивает страницу (проверено),
-    // поэтому у краёв экрана скроллим документ через JS — он работает на всех
-    // профилях. Шаг переводим из физических пикселей в CSS с разумными рамками.
+    // поэтому у горизонтальных краёв экрана скроллим документ через JS — он
+    // работает на всех профилях. Шаг переводим из физических пикселей в CSS
+    // с разумными рамками.
     private fun scrollPageBy(dxSign: Float, dySign: Float, stepPx: Float) {
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val cssStep = (stepPx * 2f / density).coerceIn(40f, 96f).toInt()
