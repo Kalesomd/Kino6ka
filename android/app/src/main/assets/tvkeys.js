@@ -1238,6 +1238,89 @@
     return false;
   }
 
+  /* ---------- Живой поиск сайта в режиме курсора ---------- */
+
+  // Сайт скрывает список подсказок через 350 мс после blur поля ввода.
+  // На ТВ, чтобы добраться до списка курсором, фокус с поля приходится
+  // снимать раньше — список исчезал. В режиме курсора удерживаем его
+  // открытым, пока есть результаты; закрываем при очистке поля, Escape
+  // или клике вне формы поиска.
+  function syncCursorClass() {
+    var root = document.documentElement;
+    if (!root) return;
+    if (CONFIG.cursorControl) root.classList.add('tv-cursor');
+    else root.classList.remove('tv-cursor');
+  }
+
+  function updateSearchKeep() {
+    var input = document.getElementById('search-field');
+    var res = document.getElementById('search-results');
+    if (!input || !res) return;
+    if (!CONFIG.cursorControl) {
+      res.classList.remove('tv-search-keep');
+      return;
+    }
+    var q = (input.value || '').replace(/^\s+|\s+$/g, '');
+    var placeholder = input.getAttribute('data-default') || 'Поиск фильмов и сериалов';
+    var hasItems = !!res.querySelector('li a[href]');
+    var active = hasItems && q.length > 0 && q !== placeholder;
+    var form = document.getElementById('search');
+    if (active) {
+      res.classList.add('tv-search-keep');
+      if (form) form.classList.add('tv-search-form-keep');
+    } else {
+      res.classList.remove('tv-search-keep');
+      if (form) form.classList.remove('tv-search-form-keep');
+    }
+  }
+
+  function dismissSearchKeep() {
+    var res = document.getElementById('search-results');
+    if (res) res.classList.remove('tv-search-keep');
+    var form = document.getElementById('search');
+    if (form) form.classList.remove('tv-search-form-keep');
+  }
+
+  function setupSearchKeep() {
+    syncCursorClass();
+    var res = document.getElementById('search-results');
+    var input = document.getElementById('search-field');
+    if (!res || res.getAttribute('data-tv-search-watch')) return;
+    res.setAttribute('data-tv-search-watch', '1');
+    try {
+      var obs = new MutationObserver(updateSearchKeep);
+      obs.observe(res, { childList: true, subtree: true });
+    } catch (e) {
+      /* ignore */
+    }
+    if (input && !input.getAttribute('data-tv-search-watch')) {
+      input.setAttribute('data-tv-search-watch', '1');
+      input.addEventListener('input', updateSearchKeep, true);
+      input.addEventListener('keyup', function (e) {
+        if (e.keyCode === 27 || e.key === 'Escape') dismissSearchKeep();
+        else updateSearchKeep();
+      }, true);
+      input.addEventListener('focus', updateSearchKeep, true);
+      input.addEventListener('blur', function () {
+        // Сайт скрывает список через 350 мс; класс tv-search-keep должен
+        // остаться, а при пустом запросе — сняться.
+        window.setTimeout(updateSearchKeep, 420);
+      }, true);
+    }
+    document.addEventListener('click', function (event) {
+      var form = document.getElementById('search');
+      var r = document.getElementById('search-results');
+      if (!form || !r) return;
+      if (event.target && (form.contains(event.target) || r.contains(event.target))) return;
+      r.classList.remove('tv-search-keep');
+      form.classList.remove('tv-search-form-keep');
+    }, true);
+    document.addEventListener('keydown', function (event) {
+      if (event.keyCode === 27 || event.key === 'Escape') dismissSearchKeep();
+    }, true);
+    updateSearchKeep();
+  }
+
   function playerInfo() {
     var translators = [];
     if (RESUME.translator) {
@@ -2292,6 +2375,12 @@
       + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{content:"";position:absolute;left:0;right:0;height:4px;background:#ff7a1a;border-radius:2px;pointer-events:none;}'
       + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::before{top:0;}'
       + 'html body.tv-dpad .b-content__inline_item:focus-within .b-content__inline_item-cover::after{bottom:0;}'
+      // В режиме курсора живой поиск сайта не должен исчезать после blur
+      // поля ввода: держим список и полную ширину формы, пока есть
+      // результаты (классы ставит setupSearchKeep/updateSearchKeep).
+      + 'html.tv-cursor #search-results.tv-search-keep{display:block!important;}'
+      + 'html.tv-cursor #search.tv-search-form-keep{width:100%!important;}'
+      + 'html.tv-cursor #search.tv-search-form-keep .b-search__submit{opacity:1!important;}'
       // Бездействие в fullscreen: скрываем все оверлеи плеера, оставляя видео/iframe.
       + 'html.tv-fs-idle .tv-fs-root > *:not(.tv-fs-keep){display:none!important;}';
     (document.head || document.documentElement).appendChild(style);
@@ -2365,6 +2454,8 @@
     if (typeof next.cursorControl === 'boolean') {
       CONFIG.cursorControl = next.cursorControl;
     }
+    syncCursorClass();
+    updateSearchKeep();
     ensureCueStyle();
   }
 
@@ -2920,6 +3011,7 @@
   ensureTouchStyle();
   restoreInputMode();
   ensureCueStyle();
+  setupSearchKeep();
   enhancePlayer();
   normalizeLayout();
   window.setTimeout(normalizeLayout, 600);
