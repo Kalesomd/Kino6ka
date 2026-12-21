@@ -240,6 +240,9 @@ class MainActivity : AppCompatActivity() {
             pageHadError = false
             hideError()
             resetMenuForPage()
+            cursorBlockScrollSeq++
+            cursorBlockScrollPending = false
+            cursorBlockLimitDir = 0
             if (!documentStartFilter) uiFilter.inject(webView)
         }
         configurator.onPageError = { error, url -> onPageError(error.errorCode, url) }
@@ -365,6 +368,7 @@ class MainActivity : AppCompatActivity() {
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         noteFullscreenActivity()
                         if (!anyCursorKey()) cursorMovedThisPress = false
+                        if (!anyCursorKey()) cursorBlockLimitDir = 0
                         setCursorDirection(event.keyCode, true)
                         return true
                     } else if (event.action == KeyEvent.ACTION_UP) {
@@ -376,6 +380,18 @@ class MainActivity : AppCompatActivity() {
                                 tapStepCursor(event.keyCode)
                             }
                             cursorMovedThisPress = false
+                            // Если клавишу отпустили ровно у края и кадр движения
+                            // не сработал, перелистнуть блок нужно сейчас.
+                            if (!isFullscreenActive()) {
+                                val maxY = (webView.height - 1).coerceAtLeast(0).toFloat()
+                                if (cursorY >= maxY && event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN &&
+                                    !cursorBlockScrollPending && cursorBlockLimitDir != 1) {
+                                    requestCursorBlockScroll(1)
+                                } else if (cursorY <= 0f && event.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+                                    !cursorBlockScrollPending && cursorBlockLimitDir != -1) {
+                                    requestCursorBlockScroll(-1)
+                                }
+                            }
                             if (!isFullscreenActive()) checkCursorHover()
                         }
                         return true

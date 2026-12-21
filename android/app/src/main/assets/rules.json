@@ -57,7 +57,7 @@
     "#hdrezka-ajax-block"
   ],
   "css": [
-    "html,body{overflow-x:hidden!important}",
+    "html,body{overflow-x:clip!important}",
     ".b-content__inline_items{width:calc(100vw - 40px)!important}",
     ".b-content__inline_inner{width:auto!important}",
     ".b-content__columns{padding-left:0!important;padding-right:0!important}",
@@ -66,7 +66,7 @@
   ],
   "remoteRules": {
     "url": "https://raw.githubusercontent.com/Kalesomd/Kino6ka/main/android/app/src/main/assets/rules.json",
-    "sha256": "c2733ae85a4cde6db64c818caccd5238cf69844f3f47cd01cf7181251eeb3700"
+    "sha256": "2c3047057d87bdf47e2bc29cd3877b9b53fcd1aec95b729af33c7a577e48a63c"
   },
   "adBlock": {
     "blockHosts": [
