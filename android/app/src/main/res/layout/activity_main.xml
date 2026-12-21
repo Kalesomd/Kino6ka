@@ -70,6 +70,21 @@
         android:src="@drawable/ic_cursor"
         android:visibility="gone" />
 
+    <ImageButton
+        android:id="@+id/back_button"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|start"
+        android:layout_margin="12dp"
+        android:background="@drawable/bg_menu_button"
+        android:contentDescription="@string/menu_back"
+        android:defaultFocusHighlightEnabled="false"
+        android:focusable="false"
+        android:padding="11dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_back"
+        android:visibility="gone" />
+
     <FrameLayout
         android:id="@+id/drawer_layer"
         android:layout_width="match_parent"

@@ -1252,12 +1252,35 @@
     else root.classList.remove('tv-cursor');
   }
 
+  var SEARCH_STATE_KEY = 'tv:search:v1';
+
+  function searchStateKey() {
+    return SEARCH_STATE_KEY + ':' + location.origin + location.pathname;
+  }
+
+  function saveSearchState(input, res, q) {
+    try {
+      sessionStorage.setItem(searchStateKey(), JSON.stringify({
+        path: location.origin + location.pathname,
+        q: q,
+        html: res.innerHTML
+      }));
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function clearSearchState() {
+    try { sessionStorage.removeItem(searchStateKey()); } catch (e) { /* ignore */ }
+  }
+
   function updateSearchKeep() {
     var input = document.getElementById('search-field');
     var res = document.getElementById('search-results');
     if (!input || !res) return;
     if (!CONFIG.cursorControl) {
       res.classList.remove('tv-search-keep');
+      clearSearchState();
       return;
     }
     var q = (input.value || '').replace(/^\s+|\s+$/g, '');
@@ -1268,9 +1291,11 @@
     if (active) {
       res.classList.add('tv-search-keep');
       if (form) form.classList.add('tv-search-form-keep');
+      saveSearchState(input, res, q);
     } else {
       res.classList.remove('tv-search-keep');
       if (form) form.classList.remove('tv-search-form-keep');
+      clearSearchState();
     }
   }
 
@@ -1279,6 +1304,34 @@
     if (res) res.classList.remove('tv-search-keep');
     var form = document.getElementById('search');
     if (form) form.classList.remove('tv-search-form-keep');
+    clearSearchState();
+  }
+
+  // После возврата с открытого фильма восстанавливаем введённый запрос и
+  // показанный список подсказок (WebView перезагружает страницу с типом
+  // навигации back_forward, динамический список сам по себе не сохраняется).
+  function restoreSearchState() {
+    try {
+      var entries = performance.getEntriesByType ? performance.getEntriesByType('navigation') : null;
+      var navType = entries && entries[0] ? entries[0].type : '';
+      if (!navType && performance.navigation) {
+        navType = performance.navigation.type === 2 ? 'back_forward' : '';
+      }
+      if (navType !== 'back_forward') return false;
+      var raw = sessionStorage.getItem(searchStateKey());
+      if (!raw) return false;
+      var st = JSON.parse(raw);
+      if (!st || st.path !== location.origin + location.pathname || !st.q || !st.html) return false;
+      var input = document.getElementById('search-field');
+      var res = document.getElementById('search-results');
+      if (!input || !res) return false;
+      input.value = st.q;
+      res.innerHTML = st.html;
+      res.style.display = 'block';
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   function setupSearchKeep() {
@@ -1312,12 +1365,12 @@
       var r = document.getElementById('search-results');
       if (!form || !r) return;
       if (event.target && (form.contains(event.target) || r.contains(event.target))) return;
-      r.classList.remove('tv-search-keep');
-      form.classList.remove('tv-search-form-keep');
+      dismissSearchKeep();
     }, true);
     document.addEventListener('keydown', function (event) {
       if (event.keyCode === 27 || event.key === 'Escape') dismissSearchKeep();
     }, true);
+    restoreSearchState();
     updateSearchKeep();
   }
 

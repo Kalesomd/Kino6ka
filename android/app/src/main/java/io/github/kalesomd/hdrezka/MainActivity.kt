@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var uiFilter: UiFilter
     private lateinit var webBridge: WebBridge
     private lateinit var menuButton: ImageButton
+    private lateinit var backButton: ImageButton
     private lateinit var drawerLayer: View
     private lateinit var drawerScrim: View
     private lateinit var drawerPanel: View
@@ -182,6 +183,10 @@ class MainActivity : AppCompatActivity() {
         errorView = findViewById(R.id.error_view)
         fullscreenContainer = findViewById(R.id.fullscreen_container)
         menuButton = findViewById(R.id.menu_button)
+        backButton = findViewById(R.id.back_button)
+        backButton.setOnClickListener {
+            if (drawerOpen) closeDrawer() else handleBack()
+        }
         drawerLayer = findViewById(R.id.drawer_layer)
         drawerScrim = findViewById(R.id.drawer_scrim)
         drawerPanel = findViewById(R.id.drawer_panel)
@@ -251,6 +256,7 @@ class MainActivity : AppCompatActivity() {
             applyPendingResume(url)
             updateResumeItem()
             updateDrawerLabels()
+            updateBackButton()
         }
         configurator.configure()
 
@@ -1389,6 +1395,19 @@ class MainActivity : AppCompatActivity() {
     private fun updateMenuButton() {
         val baseVisible = drawerOpen || !hasTouchscreen || !videoPlaying || menuRevealedByTouch
         menuButton.isVisible = baseVisible && !(fullscreenUiHidden && isFullscreenActive())
+        updateBackButton()
+    }
+
+    // Нативная кнопка возврата на предыдущую страницу (история WebView).
+    // Видна, когда есть куда возвращаться; скрывается в меню, fullscreen
+    // и на экране ошибки, чтобы не мешать соответствующим элементам.
+    private fun updateBackButton() {
+        if (!::backButton.isInitialized || !::webView.isInitialized) return
+        val historyIndex = webView.copyBackForwardList().currentIndex
+        val hasHistory = historyIndex > 0 || !isStartPage()
+        val show = hasHistory && !drawerOpen && !isFullscreenActive() &&
+            !(::errorView.isInitialized && errorView.isVisible)
+        backButton.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun focusMenuButton() {
@@ -1503,6 +1522,7 @@ class MainActivity : AppCompatActivity() {
 
         pageHadError = true
         errorView.visibility = View.VISIBLE
+        updateBackButton()
         findViewById<TextView>(R.id.error_text).text = getString(R.string.error_load_failed)
         findViewById<Button>(R.id.error_retry).requestFocus()
     }
@@ -2035,6 +2055,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun hideError() {
         errorView.visibility = View.GONE
+        updateBackButton()
     }
 
     private fun isStartPage(): Boolean {
