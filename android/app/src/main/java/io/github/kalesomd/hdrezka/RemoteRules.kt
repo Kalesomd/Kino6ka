@@ -7,7 +7,6 @@ import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 
 /**
  * Удалённый rules.json (этап 6): скачивается по HTTPS, проверяется схема и
@@ -20,10 +19,18 @@ class RemoteRules(context: Context) {
     private val file = File(appContext.filesDir, FILE_NAME)
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun loadCached(): Rules? {
+    fun loadCached(expectedSha256: String): Rules? {
         if (!file.exists()) return null
-        return runCatching { Rules.parse(file.readText()) }
-            .onFailure { Log.w(TAG, "Cached rules are invalid", it) }
+        if (!isSha256(expectedSha256)) return null
+        return runCatching {
+            val text = file.readText()
+            if (RulesIntegrity.canonicalSha256(text) != expectedSha256.lowercase()) {
+                Log.w(TAG, "Cached rules SHA-256 mismatch")
+                return null
+            }
+            Rules.parse(text)
+        }
+            .onFailure { Log.w(TAG, "Cached rules are invalid") }
             .getOrNull()
     }
 
@@ -31,6 +38,10 @@ class RemoteRules(context: Context) {
 
     fun fetchAsync(url: String, sha256: String) {
         if (!url.startsWith("https://")) return
+        if (!isSha256(sha256)) {
+            Log.w(TAG, "Remote rules disabled: missing SHA-256 pin")
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_LAST_FETCH, 0L) < MIN_INTERVAL_MS) return
 
@@ -45,7 +56,7 @@ class RemoteRules(context: Context) {
                         Log.d(TAG, "Remote rules updated")
                     }
                 }
-                .onFailure { Log.w(TAG, "Remote rules update failed", it) }
+                .onFailure { Log.w(TAG, "Remote rules update failed: ${it.message}") }
         }.apply { isDaemon = true }.start()
     }
 
@@ -60,10 +71,11 @@ class RemoteRules(context: Context) {
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) error("HTTP $code")
             val bytes = connection.inputStream.use { readLimited(it, MAX_BYTES) }
-            if (sha256.isNotEmpty() && sha256 != sha256Hex(bytes)) {
+            val text = String(bytes, Charsets.UTF_8)
+            val actual = RulesIntegrity.canonicalSha256(text)
+            if (actual != sha256.lowercase()) {
                 error("SHA-256 mismatch")
             }
-            val text = String(bytes, Charsets.UTF_8)
             Rules.parse(text)
             return text
         } finally {
@@ -85,10 +97,8 @@ class RemoteRules(context: Context) {
         return out.toByteArray()
     }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+    private fun isSha256(value: String): Boolean =
+        value.matches(Regex("[0-9a-fA-F]{64}"))
 
     private companion object {
         const val TAG = "RemoteRules"

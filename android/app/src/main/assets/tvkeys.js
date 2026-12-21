@@ -118,12 +118,23 @@
   }
 
   function postHostMessage(payload) {
-    try {
-      if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
-        window.tvHost.postMessage(JSON.stringify(payload));
+    var text = '';
+    try { text = JSON.stringify(payload); } catch (e) { return; }
+    if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
+      try {
+        window.tvHost.postMessage(text);
+        return;
+      } catch (e) {
+        /* попробуем fallback ниже */
       }
+    }
+    // WebView < 84 не поддерживает WebMessageListener: используем prompt(),
+    // который перехватывает WebChromeClient.onJsPrompt (только для главного
+    // документа разрешённого origin, проверка на стороне Kotlin).
+    try {
+      window.prompt('__tvHost:' + text, '');
     } catch (e) {
-      /* мост недоступен */
+      /* ignore */
     }
   }
 
@@ -345,11 +356,7 @@
           if (focusMacroZone('poster')) return true;
         } else {
           window.__tvLastFocus = active;
-          try {
-            window.tvHost.postMessage(JSON.stringify({ type: 'focusMenu' }));
-          } catch (e) {
-            /* ignore */
-          }
+          postHostMessage({ type: 'focusMenu' });
           return true;
         }
       } else if (zone === 'poster') {
@@ -374,11 +381,7 @@
         (activeRect && activeRect.top <= 4 && (window.scrollY || 0) <= 4);
       if (atTop) {
         window.__tvLastFocus = active;
-        try {
-          window.tvHost.postMessage(JSON.stringify({ type: 'focusMenu' }));
-        } catch (e) {
-          /* ignore */
-        }
+        postHostMessage({ type: 'focusMenu' });
         return true;
       }
     }
@@ -604,14 +607,7 @@
     var target = video.currentTime + step;
     if (isFinite(video.duration)) target = Math.min(video.duration - 0.5, target);
     target = Math.max(0, target);
-
-    playerApi('seek', target);
-    try {
-      video.currentTime = target;
-    } catch (e) {
-      return false;
-    }
-    return true;
+    return seekTo(target);
   }
 
   function media(action, value) {
@@ -1201,13 +1197,36 @@
     return true;
   }
 
+  var seekSeq = 0;
+
   function seekTo(seconds) {
     var video = findVideo();
     var target = Math.max(0, Number(seconds) || 0);
-    if (video && isFinite(video.duration)) target = Math.min(video.duration - 0.5, target);
-    playerApi('seek', target);
-    if (video) {
+    var knownDuration = !!(video && isFinite(video.duration) && video.duration > 0);
+    if (knownDuration) target = Math.min(video.duration - 0.5, target);
+    var resumePlaying = !video || (!video.paused && !video.ended);
+    // Ручная перемотка отменяет прежний отложенный seek (например, от смены
+    // перевода), чтобы старое время не перебило новое.
+    pendingSeek = null;
+    var seq = ++seekSeq;
+    var ready = !!(video && video.readyState >= 1 && knownDuration);
+    if (ready) {
+      playerApi('seek', target);
       try { video.currentTime = target; } catch (e) { /* ignore */ }
+    }
+    if (!ready) {
+      // Поток ещё не готов: запоминаем цель и применим, как только появится
+      // метадата/готовность (раньше такой seek молча терялся).
+      keepPlaybackPosition(target, false, resumePlaying);
+    } else {
+      window.setTimeout(function () {
+        if (seq !== seekSeq || pendingSeek) return;
+        var current = findVideo();
+        if (!current) return;
+        if (Math.abs(current.currentTime - target) > 5) {
+          keepPlaybackPosition(target, false, resumePlaying);
+        }
+      }, 600);
     }
     updateTimeBadge();
     return true;
@@ -1794,6 +1813,7 @@
           /* ignore */
         }
         pendingSeek.applied++;
+        updateTimeBadge();
         if (!pendingSeek.resumePlaying && !video.paused) pausePlayer();
       } else if (diff <= 5) {
         if (pendingSeek.resumePlaying) {
@@ -1982,15 +2002,10 @@
   }
 
   function postPlaybackState() {
-    if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
     var playing = isAnyVideoPlaying();
     if (playing === lastPlaybackState) return;
     lastPlaybackState = playing;
-    try {
-      window.tvHost.postMessage(JSON.stringify({ type: 'playback', playing: playing }));
-    } catch (e) {
-      /* мост недоступен (старый WebView) */
-    }
+    postHostMessage({ type: 'playback', playing: playing });
   }
 
   function focusSearch() {
@@ -2063,7 +2078,6 @@
   function sendProgress(force) {
     if (resumeInProgress) return;
     if (!TITLE_PAGE.test(location.pathname)) return;
-    if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
 
     var now = Date.now();
     if (!force && now - lastProgressSent < 5000) return;
@@ -2074,11 +2088,7 @@
 
     lastProgressSent = now;
     data.type = 'progress';
-    try {
-      window.tvHost.postMessage(JSON.stringify(data));
-    } catch (e) {
-      /* ignore */
-    }
+    postHostMessage(data);
   }
 
   function findEpisodeItem(entry) {
@@ -2745,15 +2755,10 @@
   window.addEventListener('beforeunload', function () { sendProgress(true); });
 
   document.addEventListener('fullscreenchange', function () {
-    if (!window.tvHost || typeof window.tvHost.postMessage !== 'function') return;
-    try {
-      window.tvHost.postMessage(JSON.stringify({
-        type: 'fullscreenState',
-        fullscreen: !!document.fullscreenElement
-      }));
-    } catch (e) {
-      /* ignore */
-    }
+    postHostMessage({
+      type: 'fullscreenState',
+      fullscreen: !!document.fullscreenElement
+    });
   });
 
   /* ---------- Тач-жесты на видео ---------- */
@@ -2894,13 +2899,7 @@
     } catch (e) {
       /* fallback ниже */
     }
-    if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
-      try {
-        window.tvHost.postMessage(JSON.stringify({ type: 'fullscreen' }));
-      } catch (e) {
-        /* ignore */
-      }
-    }
+    postHostMessage({ type: 'fullscreen' });
   }
 
   // Касание в плеере: сразу размечаем кнопки (шестерёнку нужно поймать

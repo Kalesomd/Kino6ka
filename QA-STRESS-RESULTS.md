@@ -236,6 +236,18 @@
 
 Регрессия 1.0.20: профили 1920×1080/320 и 800×454/160 — `badCount=0`, 80-клавишная очередь и 300 случайных клавиш без ошибок JS/longtask/сбоев, память стабильна, все каталоги и карточки открываются, верхняя навигация видна.
 
+### Исправление находок стресс-теста в 1.0.31
+
+- **Старый WebView (API 28, WebView 66):** `window.tvHost` отсутствует; `postHostMessage` теперь использует `window.prompt('__tvHost:' + JSON)`, `WebChromeClient.onJsPrompt` передаёт сообщение в `WebBridge.handlePrompt` только для разрешённого origin. Проверено на WV_API28_ARM64: прямой prompt с `progress` (777 с) сохранился, после перезапуска в меню «Продолжить: Начало · 12:57»; `{type:'playback', playing:true}` долетел, кнопка меню осталась видна.
+- **Целостность удалённых правил:** `RulesIntegrity` считает SHA-256 канонического текста `rules.json` (значение `remoteRules.sha256` нормализуется в `""`), пин `c2733ae8…3700` прописан в `rules.json`; `RemoteRules.fetchAsync`/`loadCached` требуют совпадения, без пина/при mismatch remote-файл отклоняется. В логе при старой удалённой копии: `Remote rules update failed: SHA-256 mismatch`; юнит-тесты `RulesIntegrityTest` (3) проходят.
+- **Навигация:** `NavigationGuard` переписан на `java.net.URI`, только точный хост, без поддоменов и credentials; `NavigationGuardTest` (4) проходит.
+- **Логи:** в release URL в логах без query/fragment, `onPageFinished`/блокировка рекламы логируются только в DEBUG.
+- **Overflow:** в `rules.json` добавлено `html,body{overflow-x:hidden!important}`; содержимое `body` без переполнения (`body.scrollWidth == clientWidth == 1000`; разница `html.scrollWidth=1001` при `innerWidth=1001` сохраняется даже на пустом body — особенность WebView при density 160).
+- **Кнопка «Назад»:** скрыта на стартовой всегда (и на корне любого зеркала — `isStartPage` проверяет `allowedHosts`); после возврата из поиска на главную кнопка не показывается, поиск восстанавливается.
+- **Ранний seek:** при `readyState < 1`/неизвестной длительности `__tvSeekTo(777)` ставит `pendingSeek`; после появления готовности позиция применяется (проверено с принудительным `readyState=0`: через 0.7 с `currentTime=777`, `readyState=1`). Ручной seek отменяет прежний отложенный.
+- **Тач-меню:** на тач-устройстве при `playback=true` кнопка `menu_button` остаётся в UI-иерархии (видима, alpha 0.55), касание возвращает alpha 1 на 4 с.
+- Прогон `testDebugUnitTest` (включая новые тесты), `lintDebug` и `assembleRelease` — успешно, подпись прежняя.
+
 ### Возврат назад и восстановление поиска в 1.0.30
 
 - Добавлена нативная кнопка `back_button` (48dp, левый нижний угол, `ic_back.xml`) поверх WebView, с `updateBackButton()` по событиям страниц/меню/fullscreen; нажатие вызывает `handleBack()` (fullscreen → `history.back()` → стартовая/выход). `focusable=false`, чтобы не вмешиваться в D-pad без курсора; для касания и курсорного клика доступна.

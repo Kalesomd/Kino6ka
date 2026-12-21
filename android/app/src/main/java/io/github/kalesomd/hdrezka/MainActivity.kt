@@ -47,6 +47,7 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
 
     private lateinit var rules: Rules
+    private lateinit var bundledRules: Rules
     private lateinit var settings: SettingsStore
     private lateinit var resumeStore: ResumeStore
     private lateinit var playbackTracker: PlaybackTracker
@@ -162,7 +163,8 @@ class MainActivity : AppCompatActivity() {
         resumeStore = ResumeStore(this)
         playbackTracker = PlaybackTracker(resumeStore)
         remoteRules = RemoteRules(this)
-        rules = remoteRules.loadCached() ?: Rules.load(this)
+        bundledRules = Rules.load(this)
+        rules = remoteRules.loadCached(bundledRules.remoteRulesSha256) ?: bundledRules
         updater = Updater(this)
         mirrorManager = MirrorManager(
             startUrl = rules.startUrl,
@@ -232,6 +234,7 @@ class MainActivity : AppCompatActivity() {
             },
         )
         webBridge.install()
+        configurator.jsPromptHandler = { message, url -> webBridge.handlePrompt(message, url) }
 
         configurator.onPageStarted = {
             pageHadError = false
@@ -286,7 +289,7 @@ class MainActivity : AppCompatActivity() {
         menuHandler.postDelayed(cursorHoverRunnable, CURSOR_HOVER_INTERVAL_MS)
         menuHandler.postDelayed(fullscreenUiRunnable, FULLSCREEN_WATCH_INTERVAL_MS)
 
-        remoteRules.fetchAsync(rules.remoteRulesUrl, rules.remoteRulesSha256)
+        remoteRules.fetchAsync(bundledRules.remoteRulesUrl, bundledRules.remoteRulesSha256)
 
         window.decorView.postDelayed({
             if (!isFinishing && !isDestroyed) checkForUpdates(force = false)
@@ -1393,19 +1396,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateMenuButton() {
+        val hiddenByFullscreen = fullscreenUiHidden && isFullscreenActive()
         val baseVisible = drawerOpen || !hasTouchscreen || !videoPlaying || menuRevealedByTouch
-        menuButton.isVisible = baseVisible && !(fullscreenUiHidden && isFullscreenActive())
+        if (hasTouchscreen && videoPlaying && !menuRevealedByTouch && !hiddenByFullscreen) {
+            // На тач-устройстве во время видео кнопка остаётся доступной,
+            // но приглушена; касание делает её полностью видимой на 4 с.
+            menuButton.isVisible = true
+            menuButton.alpha = 0.55f
+        } else {
+            menuButton.isVisible = baseVisible && !hiddenByFullscreen
+            menuButton.alpha = 1f
+        }
         updateBackButton()
     }
 
     // Нативная кнопка возврата на предыдущую страницу (история WebView).
-    // Видна, когда есть куда возвращаться; скрывается в меню, fullscreen
-    // и на экране ошибки, чтобы не мешать соответствующим элементам.
+    // Видна на любой не стартовой странице; скрывается на стартовой, в меню,
+    // fullscreen и на экране ошибки, чтобы не мешать соответствующим элементам.
     private fun updateBackButton() {
         if (!::backButton.isInitialized || !::webView.isInitialized) return
-        val historyIndex = webView.copyBackForwardList().currentIndex
-        val hasHistory = historyIndex > 0 || !isStartPage()
-        val show = hasHistory && !drawerOpen && !isFullscreenActive() &&
+        val show = !isStartPage() && !drawerOpen && !isFullscreenActive() &&
             !(::errorView.isInitialized && errorView.isVisible)
         backButton.visibility = if (show) View.VISIBLE else View.GONE
     }
@@ -2061,9 +2071,10 @@ class MainActivity : AppCompatActivity() {
     private fun isStartPage(): Boolean {
         val current = webView.url ?: return true
         val currentUri = Uri.parse(current)
-        val startUri = Uri.parse(rules.startUrl)
-        val sameHost = currentUri.host.equals(startUri.host, ignoreCase = true)
-        return sameHost && (currentUri.path.isNullOrEmpty() || currentUri.path == "/")
+        val host = currentUri.host ?: return false
+        val path = currentUri.path
+        if (!path.isNullOrEmpty() && path != "/") return false
+        return rules.allowedHosts.any { it.equals(host, ignoreCase = true) }
     }
 
     private fun confirmExit() {

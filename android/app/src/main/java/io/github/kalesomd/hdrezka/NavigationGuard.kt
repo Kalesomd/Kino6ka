@@ -1,10 +1,11 @@
 package io.github.kalesomd.hdrezka
 
-import android.net.Uri
-import android.util.Log
+import java.net.URI
 
 /**
  * Белый список доменов: всё, что не входит в него, не открывается в основном фрейме.
+ * Сравнение только по точному хосту (без поддоменов): поддомен разрешённого
+ * зеркала не становится доверенным автоматически.
  */
 class NavigationGuard(allowedHosts: List<String>) {
 
@@ -13,25 +14,11 @@ class NavigationGuard(allowedHosts: List<String>) {
         .filter { it.isNotEmpty() }
 
     fun isAllowed(url: String): Boolean {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return block(url, "unparsable")
-
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase()
-        if (scheme != "http" && scheme != "https") return block(url, "scheme=$scheme")
-
-        val host = uri.host?.lowercase() ?: return block(url, "no host")
-
-        val allowed = allowedHosts.any { allowedHost -> host == allowedHost || host.endsWith(".$allowedHost") }
-        if (!allowed) return block(url, "host=$host")
-
-        return true
-    }
-
-    private fun block(url: String, reason: String): Boolean {
-        Log.w(TAG, "Blocked navigation ($reason): $url")
-        return false
-    }
-
-    private companion object {
-        const val TAG = "NavigationGuard"
+        if (scheme != "http" && scheme != "https") return false
+        if (uri.rawUserInfo != null) return false
+        val host = uri.host?.lowercase()?.trim('.') ?: return false
+        return allowedHosts.any { host == it }
     }
 }

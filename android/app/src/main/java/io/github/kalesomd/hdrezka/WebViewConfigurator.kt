@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -32,6 +33,7 @@ class WebViewConfigurator(
     var onPageFinished: ((String) -> Unit)? = null
     var onPageError: ((WebResourceError, String) -> Unit)? = null
     var onHttpError: ((Int, String) -> Unit)? = null
+    var jsPromptHandler: ((String, String?) -> Boolean)? = null
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -86,7 +88,7 @@ class WebViewConfigurator(
                 if (request.isForMainFrame) return null
                 if (!adBlocker.isBlocked(request.url)) return null
 
-                Log.d(TAG, "Blocked ad request: ${request.url}")
+                if (BuildConfig.DEBUG) Log.d(TAG, "Blocked ad request")
                 return WebResourceResponse(
                     "text/plain",
                     "utf-8",
@@ -112,11 +114,13 @@ class WebViewConfigurator(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                val history = view.copyBackForwardList()
-                Log.d(
-                    TAG,
-                    "onPageFinished $url bfl=${history.size} index=${history.currentIndex} canGoBack=${view.canGoBack()}",
-                )
+                if (BuildConfig.DEBUG) {
+                    val history = view.copyBackForwardList()
+                    Log.d(
+                        TAG,
+                        "onPageFinished ${redactUrl(url)} bfl=${history.size} index=${history.currentIndex} canGoBack=${view.canGoBack()}",
+                    )
+                }
                 onPageFinished?.invoke(url)
             }
 
@@ -126,7 +130,10 @@ class WebViewConfigurator(
                 error: WebResourceError,
             ) {
                 if (!request.isForMainFrame) return
-                Log.w(TAG, "Main frame error ${error.errorCode}: ${error.description} (${request.url})")
+                Log.w(
+                    TAG,
+                    "Main frame error ${error.errorCode}: ${error.description} (${redactUrl(request.url.toString())})",
+                )
                 onPageError?.invoke(error, request.url.toString())
             }
 
@@ -137,7 +144,10 @@ class WebViewConfigurator(
             ) {
                 if (!request.isForMainFrame) return
                 if (errorResponse.statusCode < 500) return
-                Log.w(TAG, "Main frame HTTP ${errorResponse.statusCode} (${request.url})")
+                Log.w(
+                    TAG,
+                    "Main frame HTTP ${errorResponse.statusCode} (${redactUrl(request.url.toString())})",
+                )
                 onHttpError?.invoke(errorResponse.statusCode, request.url.toString())
             }
         }
@@ -157,8 +167,24 @@ class WebViewConfigurator(
             override fun onHideCustomView() {
                 exitFullscreen()
             }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?,
+            ): Boolean {
+                val prompt = message ?: return false
+                val handled = jsPromptHandler?.invoke(prompt, url) == true
+                if (!handled) return false
+                result?.confirm("")
+                return true
+            }
         }
     }
+
+    private fun redactUrl(url: String): String = url.substringBefore('?').substringBefore('#')
 
     fun exitFullscreen() {
         val view = customView ?: return
