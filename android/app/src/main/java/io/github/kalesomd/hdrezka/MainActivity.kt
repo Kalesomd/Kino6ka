@@ -1186,7 +1186,7 @@ class MainActivity : AppCompatActivity() {
         val seq = ++cursorBlockScrollSeq
         webView.evaluateJavascript(
             "(function(){try{var y=window.scrollY||window.pageYOffset||0;" +
-                "var h=window.innerHeight||document.documentElement.clientHeight||0;" +
+                "var h=Math.max(1,Math.round((window.innerHeight||document.documentElement.clientHeight||0)/2));" +
                 "window.scrollBy(0,${if (direction > 0) 1 else -1}*h);" +
                 "var n=window.scrollY||window.pageYOffset||0;" +
                 "return Math.round((n-y)*100)/100;}catch(e){return 0;}})()",

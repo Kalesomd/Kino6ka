@@ -1849,11 +1849,44 @@
     return true;
   }
 
-  // Открывает настройки PlayerJS → «Качество» и кликает нужный пункт.
+  // Меняет качество. Сначала пробуем прямой PlayerJS API: он не зависит от
+  // раскладки полноэкранного плеера и не открывает обрезанное popup-меню.
+  // Если API недоступен или качество не найдено, остаётся прежний fallback
+  // через шестерёнку PlayerJS.
   function setQuality(name) {
     var currentVideo = findVideo();
     var time = currentVideo ? currentVideo.currentTime : 0;
     var wasPlaying = !!currentVideo && !currentVideo.paused && !currentVideo.ended;
+
+    try {
+      if (window.CDNPlayer && typeof window.CDNPlayer.api === 'function') {
+        var qualitiesRaw = window.CDNPlayer.api('qualities');
+        var qualities = [];
+        if (Array.isArray(qualitiesRaw)) {
+          qualities = qualitiesRaw;
+        } else if (qualitiesRaw != null) {
+          qualities = String(qualitiesRaw).split(/[,;|]/);
+        }
+        var targetIndex = -1;
+        var wanted = String(name || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        for (var qi = 0; qi < qualities.length; qi++) {
+          var candidate = String(qualities[qi] || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (candidate && candidate === wanted) {
+            targetIndex = qi;
+            break;
+          }
+        }
+        if (targetIndex >= 0) {
+          window.CDNPlayer.api('quality', targetIndex);
+          keepPlaybackPosition(time, true, wasPlaying);
+          showOsd('Качество: ' + name);
+          return true;
+        }
+      }
+    } catch (e) {
+      /* прямой API недоступен — пробуем старый путь через шестерёнку */
+    }
+
     wakePlayerControls();
     window.setTimeout(function () {
       enhancePlayerControls();
@@ -2938,7 +2971,6 @@
 
   document.addEventListener('click', function (event) {
     if (window.__tvGearClickSkip) return;
-    if (Date.now() - lastTouchAt > 800) return;
     var target = event.target;
     if (!target || !target.closest) return;
     var menuType = null;
