@@ -29,14 +29,17 @@ class WebViewConfigurator(
 ) {
     private val navigationGuard = NavigationGuard(rules.allowedHosts)
 
-    var onPageStarted: (() -> Unit)? = null
+    var onPageStarted: ((String) -> Unit)? = null
     var onPageFinished: ((String) -> Unit)? = null
     var onPageError: ((WebResourceError, String) -> Unit)? = null
     var onHttpError: ((Int, String) -> Unit)? = null
+    var onSslError: ((String) -> Unit)? = null
     var jsPromptHandler: ((String, String?) -> Boolean)? = null
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var startedMainFrameUrl: String? = null
+    private var pendingMainFrameHttpError: Pair<Int, String>? = null
 
     val isFullscreen: Boolean get() = customView != null
 
@@ -110,7 +113,13 @@ class WebViewConfigurator(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                onPageStarted?.invoke()
+                startedMainFrameUrl = url
+                onPageStarted?.invoke(url)
+                val pending = pendingMainFrameHttpError
+                pendingMainFrameHttpError = null
+                if (pending != null && pending.second == url) {
+                    onHttpError?.invoke(pending.first, pending.second)
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -120,6 +129,12 @@ class WebViewConfigurator(
                         TAG,
                         "onPageFinished ${redactUrl(url)} bfl=${history.size} index=${history.currentIndex} canGoBack=${view.canGoBack()}",
                     )
+                }
+                startedMainFrameUrl = null
+                val pending = pendingMainFrameHttpError
+                pendingMainFrameHttpError = null
+                if (pending != null && pending.second == url) {
+                    onHttpError?.invoke(pending.first, pending.second)
                 }
                 onPageFinished?.invoke(url)
             }
@@ -137,22 +152,47 @@ class WebViewConfigurator(
                 onPageError?.invoke(error, request.url.toString())
             }
 
+            override fun onReceivedSslError(
+                view: WebView,
+                handler: android.webkit.SslErrorHandler,
+                error: android.net.http.SslError,
+            ) {
+                // Проверку сертификата не обходим: отменяем и показываем ошибку TLS.
+                handler.cancel()
+                val url = error.url ?: view.url ?: return
+                Log.w(TAG, "Main frame TLS error (${redactUrl(url)})")
+                onSslError?.invoke(url)
+            }
+
             override fun onReceivedHttpError(
                 view: WebView,
                 request: WebResourceRequest,
                 errorResponse: WebResourceResponse,
             ) {
                 if (!request.isForMainFrame) return
-                if (errorResponse.statusCode < 500) return
+                if (errorResponse.statusCode < 400) return
+                val url = request.url.toString()
                 Log.w(
                     TAG,
-                    "Main frame HTTP ${errorResponse.statusCode} (${redactUrl(request.url.toString())})",
+                    "Main frame HTTP ${errorResponse.statusCode} (${redactUrl(url)})",
                 )
-                onHttpError?.invoke(errorResponse.statusCode, request.url.toString())
+                // На части версий WebView onReceivedHttpError приходит раньше
+                // onPageStarted того же документа. Придерживаем ошибку до старта
+                // страницы, иначе обработчик старта сбросит состояние ошибки.
+                if (startedMainFrameUrl == url) {
+                    onHttpError?.invoke(errorResponse.statusCode, url)
+                } else {
+                    pendingMainFrameHttpError = errorResponse.statusCode to url
+                }
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+                // Не пишем консоль страницы (в URL/сообщениях может быть поисковый запрос).
+                return true
+            }
+
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,

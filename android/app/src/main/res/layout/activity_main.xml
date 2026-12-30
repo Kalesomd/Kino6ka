@@ -17,40 +17,102 @@
 
     <LinearLayout
         android:id="@+id/error_view"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#E6000000"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="48dp"
+        android:padding="16dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/error_text"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center"
             android:text="@string/error_load_failed"
             android:textColor="@color/white"
-            android:textSize="24sp" />
+            android:textSize="18sp" />
 
         <Button
             android:id="@+id/error_retry"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="10dp"
             android:minWidth="220dp"
             android:text="@string/retry"
-            android:textSize="20sp" />
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/error_back"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:minWidth="220dp"
+            android:text="@string/error_back"
+            android:textSize="16sp" />
 
         <Button
             android:id="@+id/error_mirrors"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
             android:minWidth="220dp"
             android:text="@string/mirrors_choose"
-            android:textSize="20sp" />
+            android:textSize="16sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/empty_view"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_margin="24dp"
+        android:background="@drawable/bg_dialog_panel"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/empty_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="@color/white"
+            android:textSize="16sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/empty_primary"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/empty_back"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="@string/empty_back"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <FrameLayout
@@ -58,6 +120,25 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@color/black"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/sleep_timer_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="12dp"
+        android:background="@drawable/bg_dialog_panel"
+        android:clickable="false"
+        android:elevation="3dp"
+        android:focusable="false"
+        android:importantForAccessibility="no"
+        android:paddingStart="10dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="5dp"
+        android:textColor="@color/white"
+        android:textSize="12sp"
         android:visibility="gone" />
 
     <ImageView
@@ -83,6 +164,21 @@
         android:padding="11dp"
         android:scaleType="centerInside"
         android:src="@drawable/ic_back"
+        android:visibility="gone" />
+
+    <ImageButton
+        android:id="@+id/star_button"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="12dp"
+        android:layout_marginBottom="72dp"
+        android:background="@drawable/bg_menu_button"
+        android:contentDescription="@string/library_add_favorite"
+        android:defaultFocusHighlightEnabled="false"
+        android:padding="13dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_star_outline"
         android:visibility="gone" />
 
     <FrameLayout
@@ -155,7 +251,19 @@
                     <TextView
                         android:id="@+id/drawer_resume"
                         style="@style/DrawerItem"
+                        android:ellipsize="end"
+                        android:maxLines="2"
                         android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/drawer_favorites"
+                        style="@style/DrawerItem"
+                        android:text="@string/menu_favorites" />
+
+                    <TextView
+                        android:id="@+id/drawer_history"
+                        style="@style/DrawerItem"
+                        android:text="@string/menu_history" />
 
                     <TextView
                         android:id="@+id/drawer_search"
@@ -234,7 +342,27 @@
                             style="@style/DrawerItem" />
 
                         <TextView
+                            android:id="@+id/drawer_set_quality"
+                            style="@style/DrawerItem" />
+
+                        <TextView
                             android:id="@+id/drawer_set_subtitles"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_subtitle_background"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_subtitle_auto_apply"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_subtitle_language"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_density"
                             style="@style/DrawerItem" />
 
                         <TextView
@@ -246,8 +374,37 @@
                             style="@style/DrawerItem" />
 
                         <TextView
+                            android:id="@+id/drawer_set_auto_next_episode"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_auto_next_season"
+                            style="@style/DrawerItem" />
+
+                        <TextView
                             android:id="@+id/drawer_set_cursor"
                             style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_start"
+                            style="@style/DrawerItem" />
+
+                        <TextView
+                            android:id="@+id/drawer_set_cache"
+                            style="@style/DrawerItem"
+                            android:text="@string/menu_cache_data" />
+
+                        <TextView
+                            android:id="@+id/drawer_settings_hint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingStart="16dp"
+                            android:paddingTop="8dp"
+                            android:paddingEnd="16dp"
+                            android:paddingBottom="12dp"
+                            android:text="@string/settings_start_hint"
+                            android:textColor="#B3FFFFFF"
+                            android:textSize="13sp" />
 
                         <TextView
                             android:id="@+id/drawer_set_back"
@@ -277,5 +434,10 @@
         android:scaleType="centerInside"
         android:src="@drawable/ic_menu"
         tools:targetApi="o" />
+
+    <include
+        layout="@layout/library_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
 </FrameLayout>

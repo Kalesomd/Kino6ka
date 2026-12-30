@@ -3,42 +3,71 @@ package io.github.kalesomd.hdrezka
 import org.json.JSONObject
 
 /**
- * Приём прогресса из tvkeys.js (FR-4). Событие приходит не чаще раза в 5 с,
- * а также сразу при паузе/завершении и при уходе приложения в фон.
+ * Приём и нормализация прогресса из tvkeys.js (FR-4).
+ * Вызывается вне главного потока; проверка pageToken/актуальности страницы
+ * выполняется в MainActivity до вызова.
  */
-class PlaybackTracker(private val store: ResumeStore) {
+class PlaybackTracker(private val store: LibraryStore) {
 
-    fun onProgress(json: JSONObject) {
-        val url = json.optString("url").substringBefore('#')
-        if (!url.startsWith("https://")) return
-
+    fun onProgress(
+        json: JSONObject,
+        allowedHosts: Collection<String>,
+        currentMeta: CardMeta? = null,
+        now: Long = System.currentTimeMillis(),
+    ): HistoryRecord? {
+        val rawUrl = json.optString("url", "")
+        val parsed = UrlPolicy.parseAllowedUrl(rawUrl, allowedHosts) ?: return null
+        val path = UrlPolicy.canonicalTitlePath(parsed.path) ?: return null
+        val pathKind = UrlPolicy.kindFromPath(path) ?: return null
+        val rawKind = json.optString("kind", "").trim().lowercase()
+        if (rawKind.isNotEmpty() && rawKind in UrlPolicy.KINDS && rawKind != pathKind) return null
+        val kind = pathKind
+        val title = TitlePolicy.sanitize(json.optString("title", "")).ifEmpty {
+            TitlePolicy.sanitize(currentMeta?.title)
+        }
+        if (TitlePolicy.isUnsafe(title)) return null
+        val contentId = json.optString("content_id", "").trim()
+            .takeIf { UrlPolicy.isValidContentId(it) }
+            ?: currentMeta?.contentId
+        val poster = UrlPolicy.validatePosterUrl(json.optString("poster", ""))
+            ?: currentMeta?.posterUrl
+        val year = parseYear(json) ?: currentMeta?.year
+        if (title.isEmpty() && currentMeta?.title.isNullOrEmpty()) {
+            // Название придёт в cardMeta; запись без названия не создаём.
+            return null
+        }
         val time = json.optInt("time", 0).coerceAtLeast(0)
         val duration = json.optInt("duration", 0).coerceAtLeast(0)
         val ended = json.optBoolean("ended", false)
-        if (time < MIN_TIME_TO_SAVE && duration == 0 && !ended) return
-        if (duration > 0 && time > duration + 5) return
-
-        val title = json.optString("title").take(MAX_TITLE_LENGTH)
-        val entry = ResumeEntry(
-            url = url,
+        if (!HistoryRules.shouldSave(time, duration, ended)) return null
+        val translator = json.optString("translator", "").trim().takeIf { it.isNotEmpty() }
+        val translatorName = json.optString("translator_name", "").trim().takeIf { it.isNotEmpty() }
+        val subtitle = json.optString("subtitle", "").trim()
+        val meta = CardMeta(
+            kind = kind,
+            path = path,
+            contentId = contentId,
             title = title,
-            contentId = json.optString("content_id").takeIf { it.isNotEmpty() },
-            kind = json.optString("kind"),
-            season = json.optString("season").takeIf { it.isNotEmpty() },
-            episode = json.optString("episode").takeIf { it.isNotEmpty() },
-            translator = json.optString("translator").takeIf { it.isNotEmpty() },
-            subtitle = json.optString("subtitle").takeIf { it.isNotEmpty() },
-            time = time,
-            duration = duration,
-            updatedAt = System.currentTimeMillis(),
-            finished = ended ||
-                (duration > 0 && time.toDouble() / duration >= ResumeEntry.FINISHED_RATIO),
+            year = year,
+            posterUrl = poster,
         )
-        store.save(entry)
+        return store.saveProgress(
+            meta = meta,
+            season = json.optString("season", ""),
+            episode = json.optString("episode", ""),
+            translator = translator,
+            translatorName = translatorName,
+            subtitle = subtitle,
+            timeSec = time,
+            durationSec = duration,
+            ended = ended,
+            now = now,
+        )
     }
 
-    private companion object {
-        const val MIN_TIME_TO_SAVE = 5
-        const val MAX_TITLE_LENGTH = 120
+    private fun parseYear(json: JSONObject): Int? {
+        if (!json.has("year") || json.isNull("year")) return null
+        val year = json.optInt("year", 0)
+        return year.takeIf { it in 1800..2200 }
     }
 }

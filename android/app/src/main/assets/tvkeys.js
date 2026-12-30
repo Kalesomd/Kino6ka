@@ -7,11 +7,29 @@
   var STATE_PREFIX = 'tv:state:v1:';
   var STATE_TTL_MS = 6 * 60 * 60 * 1000;
   var TITLE = CONFIG.titleFocus || '#player';
-  var TITLE_PAGE = /^\/(films|series|cartoons|animation|documentaries)\/.*\/\d+-[^/]+\.html$/;
+  var TITLE_PAGE = /^\/(films|series|cartoons|animation|documentaries)\/(?:.*\/)?\d+-[^/]+\.html$/;
 
   var cueScale = typeof CONFIG.subtitleScale === 'number' ? CONFIG.subtitleScale : 100;
+  var subtitleBackground = typeof CONFIG.subtitleBackground === 'string' ? CONFIG.subtitleBackground : 'site';
+  var subtitleStyleKey = '';
+  var subtitleMenuCache = [];
+  var subtitleCollectSeq = 0;
+  var activeQualityOp = null;
+  var activeTranslatorOp = null;
+  var activeSubtitleOp = null;
+  var resumeStabilizeCancelled = false;
+  var settingsMenuSavedScrollY = null;
   var saveTimer = 0;
   var titleFocusTimer = 0;
+  var sleepStopPending = false;
+  var sleepStopAt = 0;
+  var episodeTransition = {
+    active: false, requestId: '', startedAt: 0, cancelReason: '',
+    target: null, from: null, mode: '', autoplay: true, confirmedAt: 0
+  };
+  var mainEndedSignature = '';
+  var mainEndedAt = 0;
+  var siteNextObserver = null;
 
   function isVisible(el) {
     if (!el || !el.getBoundingClientRect) return false;
@@ -119,7 +137,12 @@
 
   function postHostMessage(payload) {
     var text = '';
-    try { text = JSON.stringify(payload); } catch (e) { return; }
+    try {
+      if (payload && typeof payload === 'object' && payload.pageToken === undefined) {
+        payload.pageToken = window.__tvPageToken || 0;
+      }
+      text = JSON.stringify(payload);
+    } catch (e) { return; }
     if (window.tvHost && typeof window.tvHost.postMessage === 'function') {
       try {
         window.tvHost.postMessage(text);
@@ -559,6 +582,27 @@
     return videos.length ? videos[0] : null;
   }
 
+  function mainVideoElement() {
+    if (!TITLE_PAGE.test(location.pathname)) return null;
+    var selector = (RESUME && RESUME.video) ? RESUME.video : '#cdnplayer video';
+    var video = null;
+    try { video = document.querySelector(selector); } catch (e) { video = null; }
+    if (video) return video;
+    var root = document.querySelector('#cdnplayer') || document.querySelector('#player');
+    if (root) {
+      video = root.querySelector('video');
+      if (video) return video;
+    }
+    return null;
+  }
+
+  function isMainVideoTarget(el) {
+    if (!el || String(el.tagName || '').toLowerCase() !== 'video') return false;
+    if (!TITLE_PAGE.test(location.pathname)) return false;
+    var main = mainVideoElement();
+    return !!main && el === main;
+  }
+
   function playerApi(command, value) {
     try {
       if (window.CDNPlayer && typeof window.CDNPlayer.api === 'function') {
@@ -580,6 +624,7 @@
   }
 
   function playPlayer() {
+    if (sleepStopPending) return false;
     playerApi('play');
     var video = findVideo();
     if (video && video.paused) playVideo();
@@ -614,9 +659,13 @@
     if (action === 'toggle') {
       var video = findVideo();
       if (!video) return false;
+      if (sleepStopPending) sleepStopPending = false;
       return video.paused ? playPlayer() : pausePlayer();
     }
-    if (action === 'play') return playPlayer();
+    if (action === 'play') {
+      sleepStopPending = false;
+      return playPlayer();
+    }
     if (action === 'pause' || action === 'stop') return pausePlayer();
     if (action === 'seek') return seekPlayer(value);
     return false;
@@ -888,30 +937,48 @@
   // Меню субтитров на маленьких экранах обрезается контейнером плеера,
   // поэтому выбор дорожки делаем нативным диалогом (subtitlesMenu).
   function markCcControl(player, playerRect) {
-    var stale = player.querySelectorAll('[data-tv-cc]');
-    for (var s = 0; s < stale.length; s++) stale[s].removeAttribute('data-tv-cc');
-    var icons = player.querySelectorAll('[class*="cc_icon"]');
+    var stale = player.querySelectorAll('[data-tv-cc],[data-tv-cc-hit]');
+    for (var s = 0; s < stale.length; s++) {
+      stale[s].removeAttribute('data-tv-cc');
+      stale[s].removeAttribute('data-tv-cc-hit');
+    }
+    // PlayerJS рисует CC как #cdnplayer_control_cc_icon0 / _bg поверх
+    // нулевого по размеру #cdnplayer_control_cc; старый поиск [class*="cc_icon"]
+    // не находил кнопку на актуальной вёрстке.
+    var icons = player.querySelectorAll('[id*="control_cc_icon"],[id*="control_cc_bg"],[class*="cc_icon"]');
+    var chosen = null;
     for (var i = 0; i < icons.length; i++) {
       var ir = icons[i].getBoundingClientRect();
       if (ir.width < 3 || ir.height < 3) continue;
       var ix = ir.left + ir.width / 2;
       var iy = ir.top + ir.height / 2;
       if (iy < playerRect.top + playerRect.height * 0.6) continue;
-      var ctrls = player.querySelectorAll('[data-tv-control]');
-      for (var j = 0; j < ctrls.length; j++) {
-        var el = ctrls[j];
-        if (el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen') ||
-            el.getAttribute('data-tv-seek')) continue;
-        var r = el.getBoundingClientRect();
-        if (ix >= r.left && ix <= r.right && iy >= r.top && iy <= r.bottom) {
-          el.setAttribute('data-tv-cc', '1');
-          markTouchOverlay(el, 'cc');
-          return;
-        }
+      chosen = { el: icons[i], x: ix, y: iy };
+      break;
+    }
+    if (!chosen) return;
+    var ctrl = null;
+    var ctrls = player.querySelectorAll('[data-tv-control]');
+    for (var j = 0; j < ctrls.length; j++) {
+      var el = ctrls[j];
+      if (el.getAttribute('data-tv-gear') || el.getAttribute('data-tv-fullscreen') ||
+          el.getAttribute('data-tv-seek')) continue;
+      var r = el.getBoundingClientRect();
+      if (chosen.x >= r.left && chosen.x <= r.right && chosen.y >= r.top && chosen.y <= r.bottom) {
+        ctrl = el;
+        break;
       }
     }
-    // Если иконки нет, кнопки CC у этого потока нет — ничего не метим:
-    // позиционный fallback ошибочно пометил бы громкость.
+    if (ctrl) {
+      ctrl.setAttribute('data-tv-cc', '1');
+      markTouchOverlay(ctrl, 'cc');
+    }
+    var hit = null;
+    try { hit = document.elementFromPoint(chosen.x, chosen.y); } catch (e) { hit = null; }
+    if (hit && hit.closest && hit.closest('#player')) {
+      if (hit.getAttribute('data-tv-gear') === '1') hit.removeAttribute('data-tv-gear');
+      if (!ctrl || hit !== ctrl) hit.setAttribute('data-tv-cc-hit', '1');
+    }
   }
 
   // Кнопка play слева внизу — помечаем для увеличенной зоны касания.
@@ -1271,18 +1338,58 @@
     else root.classList.remove('tv-cursor');
   }
 
-  var SEARCH_STATE_KEY = 'tv:search:v1';
+  var SEARCH_STATE_KEY = 'tv:search:v2';
+  var SEARCH_STATE_TTL_MS = 60 * 60 * 1000;
 
   function searchStateKey() {
     return SEARCH_STATE_KEY + ':' + location.origin + location.pathname;
   }
 
+  function safeHintHref(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      var u = new URL(raw, location.href);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+      if (u.origin !== location.origin) return null;
+      if (u.username || u.password) return null;
+      return u.href;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function collectHintItems(res) {
+    var items = [];
+    if (!res) return items;
+    var links = res.querySelectorAll('li a[href]');
+    for (var i = 0; i < links.length && items.length < 10; i++) {
+      var href = safeHintHref(links[i].getAttribute('href') || '');
+      if (!href) continue;
+      var text = (links[i].innerText || links[i].textContent || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 240);
+      if (!text) continue;
+      items.push({ href: href, text: text });
+    }
+    return items;
+  }
+
+  // Живые подсказки сайта не имеют URL, поэтому храним только строку запроса
+  // и безопасный структурированный список ссылок (без HTML). При возврате
+  // пересобираем DOM через createElement/textContent после проверки origin,
+  // пути, срока жизни и https-ссылок того же origin.
   function saveSearchState(input, res, q) {
     try {
+      var items = collectHintItems(res);
+      if (!items.length) {
+        sessionStorage.removeItem(searchStateKey());
+        return;
+      }
       sessionStorage.setItem(searchStateKey(), JSON.stringify({
-        path: location.origin + location.pathname,
+        origin: location.origin,
+        path: location.pathname,
         q: q,
-        html: res.innerHTML
+        ts: Date.now(),
+        items: items
       }));
     } catch (e) {
       /* ignore */
@@ -1326,6 +1433,55 @@
     clearSearchState();
   }
 
+  function restoreSearchHints(st) {
+    try {
+      if (!st || typeof st !== 'object') return false;
+      if (st.origin !== location.origin || st.path !== location.pathname) return false;
+      var now = Date.now();
+      if (typeof st.ts !== 'number' || st.ts > now + 60000 || now - st.ts > SEARCH_STATE_TTL_MS) return false;
+      if (typeof st.q !== 'string' || !st.q || st.q.length > 240) return false;
+      if (!Object.prototype.toString.call(st.items) || String(Object.prototype.toString.call(st.items)) !== '[object Array]') return false;
+      if (!st.items.length || st.items.length > 10) return false;
+      var input = document.getElementById('search-field');
+      var res = document.getElementById('search-results');
+      if (!input || !res) return false;
+      var ul = document.createElement('ul');
+      ul.className = 'b-search__section_list tv-show';
+      for (var i = 0; i < st.items.length; i++) {
+        var item = st.items[i];
+        if (!item || typeof item !== 'object') continue;
+        var href = safeHintHref(item.href);
+        var text = typeof item.text === 'string' ? item.text.replace(/\s+/g, ' ').trim().slice(0, 240) : '';
+        if (!href || !text) continue;
+        var li = document.createElement('li');
+        li.className = 'tv-show';
+        var a = document.createElement('a');
+        a.className = 'tv-show';
+        a.setAttribute('href', href);
+        var span = document.createElement('span');
+        span.className = 'enty tv-show';
+        span.textContent = text;
+        a.appendChild(span);
+        li.appendChild(a);
+        ul.appendChild(li);
+      }
+      if (!ul.children.length) return false;
+      while (res.firstChild) res.removeChild(res.firstChild);
+      var section = document.createElement('div');
+      section.className = 'b-search__live_section tv-show';
+      section.appendChild(ul);
+      res.appendChild(section);
+      res.style.display = 'block';
+      input.value = st.q;
+      res.classList.add('tv-search-keep');
+      var form = document.getElementById('search');
+      if (form) form.classList.add('tv-search-form-keep');
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   // После возврата с открытого фильма восстанавливаем введённый запрос и
   // показанный список подсказок (WebView перезагружает страницу с типом
   // навигации back_forward, динамический список сам по себе не сохраняется).
@@ -1340,13 +1496,10 @@
       var raw = sessionStorage.getItem(searchStateKey());
       if (!raw) return false;
       var st = JSON.parse(raw);
-      if (!st || st.path !== location.origin + location.pathname || !st.q || !st.html) return false;
-      var input = document.getElementById('search-field');
-      var res = document.getElementById('search-results');
-      if (!input || !res) return false;
-      input.value = st.q;
-      res.innerHTML = st.html;
-      res.style.display = 'block';
+      if (!restoreSearchHints(st)) {
+        clearSearchState();
+        return false;
+      }
       return true;
     } catch (e) {
       return false;
@@ -1399,53 +1552,35 @@
       var items = document.querySelectorAll(RESUME.translator);
       var attr = RESUME.translatorAttr || 'data-translator_id';
       for (var i = 0; i < items.length; i++) {
+        var tLabel = translatorRawLabel(items[i]);
+        if (!tLabel) continue;
         translators.push({
           id: items[i].getAttribute(attr) || '',
-          label: (items[i].innerText || '').replace(/\s+/g, ' ').trim(),
-          active: items[i].classList.contains('active') || items[i].classList.contains('act')
+          label: tLabel,
+          active: items[i].classList.contains('active') || items[i].classList.contains('act'),
+          disabled: items[i].classList.contains('disabled')
         });
       }
     }
-
-    var quality = '';
-    try {
-      quality = (CDNPlayer.api('quality') || '').replace(/<[^>]*>/g, '').trim();
-    } catch (e) {
-      /* ignore */
-    }
-    var video = findVideo();
-    var subtitles = [];
-    try {
-      // PlayerJS держит субтитры не в textTracks, а в своём меню настроек —
-      // список собирает prepareSubtitles() и кладёт в кэш.
-      for (var si = 0; si < subtitleItemsCache.length; si++) {
-        subtitles.push({
-          label: subtitleItemsCache[si].label,
-          showing: !!subtitleItemsCache[si].active
-        });
-      }
-      if (!subtitles.length && video && video.textTracks) {
-        for (var ti = 0; ti < video.textTracks.length; ti++) {
-          if (video.textTracks[ti].kind && video.textTracks[ti].kind !== 'subtitles' &&
-              video.textTracks[ti].kind !== 'captions') continue;
-          subtitles.push({
-            label: video.textTracks[ti].label || video.textTracks[ti].language ||
-              ('Дорожка ' + (ti + 1)),
-            showing: video.textTracks[ti].mode === 'showing'
-          });
-        }
-      }
-    } catch (e) {
-      /* ignore */
-    }
+    var video = mainVideoElement() || findVideo();
+    var qi = getQualityInfo();
+    var subs = subtitleTracksSync();
     return {
       translators: translators,
-      quality: quality,
+      quality: qi.current,
+      qualities: qi.options,
+      qualitiesValid: qi.valid,
       volume: video ? Math.round((video.volume || 0) * 100) : 0,
       muted: video ? !!video.muted : false,
       position: video ? Math.max(0, Math.round(video.currentTime || 0)) : 0,
       duration: video && isFinite(video.duration) ? Math.max(0, Math.round(video.duration)) : 0,
-      subtitles: subtitles
+      subtitles: subs.tracks,
+      subtitleOff: !subs.tracks.some(function (t) { return t.active; }),
+      hasVideo: !!video,
+      paused: video ? !!video.paused : true,
+      episode: currentEpisodeInfo(),
+      nextEpisode: nextEpisodeInfo(),
+      prevEpisode: prevEpisodeInfo()
     };
   }
 
@@ -1469,112 +1604,770 @@
     return '1';
   }
 
-  // Субтитры PlayerJS живут в его меню настроек (gear → Субтитры),
-  // а не в video.textTracks. Открываем это подменю программно,
-  // собираем пункты и уже по ним строим нативный диалог.
-  var subtitleItemsCache = [];
-
-  function clickGearControl() {
-    var gear = document.querySelector('[data-tv-gear]');
-    if (!gear) return false;
-    window.__tvGearClickSkip = true;
-    clickPlayerControl(gear);
-    window.__tvGearClickSkip = false;
-    return true;
+  // Забирает состояние воспроизведения, которое было до открытия нативного
+  // диалога, и снимает автоматическое возобновление releasePlayerDialog:
+  // сама операция (качество/перевод/субтитры) восстановит паузу/игру после
+  // подтверждения. Если до диалога видео стояло на паузе, вернёт false.
+  function takeDialogPlayback() {
+    var video = mainVideoElement() || findVideo();
+    var playing = dialogPausedUs || !!(video && !video.paused && !video.ended && !sleepStopPending);
+    if (sleepStopPending) playing = false;
+    dialogPausedUs = false;
+    return !!playing;
   }
 
-  function findSettingsRow(prefix) {
-    var rows = document.querySelectorAll('#player [data-tv-control]');
-    for (var i = 0; i < rows.length; i++) {
-      var t = (rows[i].innerText || '').replace(/\s+/g, ' ').trim();
-      if (t.indexOf(prefix) === 0) return rows[i];
+  // Субтитры PlayerJS: подтверждённый список через CDNPlayer.api('subtitles'/'subtitle')
+  // и/или фактическое меню #cdnplayer_settings [f2id]; плюс нативные track.
+  function normKey(value) {
+    return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function translatorRawLabel(el) {
+    if (!el) return '';
+    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function translatorLabelKey(elOrText) {
+    return normKey(elOrText && elOrText.nodeType ? translatorRawLabel(elOrText) : elOrText);
+  }
+
+  function translatorNodeList() {
+    if (!RESUME.translator) return [];
+    var out = [];
+    try {
+      var nodes = document.querySelectorAll(RESUME.translator);
+      for (var i = 0; i < nodes.length; i++) out.push(nodes[i]);
+    } catch (e) { /* ignore */ }
+    return out;
+  }
+
+  function translatorElementsById(id) {
+    var idStr = String(id == null ? '' : id);
+    var attr = translatorAttrName();
+    var items = translatorNodeList();
+    var out = [];
+    for (var i = 0; i < items.length; i++) {
+      if ((items[i].getAttribute(attr) || '') === idStr) out.push(items[i]);
+    }
+    return out;
+  }
+
+  // Вариант озвучки — это пара ID + нормализованное читаемое название.
+  // Если название не передано (старые записи), допускается только уникальный ID.
+  function findTranslatorVariant(id, expectedLabel) {
+    var byId = translatorElementsById(id);
+    var wantedKey = normKey(expectedLabel || '');
+    if (wantedKey) {
+      for (var i = 0; i < byId.length; i++) {
+        if (translatorLabelKey(byId[i]) === wantedKey) return byId[i];
+      }
+      return null;
+    }
+    return byId.length === 1 ? byId[0] : null;
+  }
+
+  function activeTranslatorElements() {
+    var items = translatorNodeList();
+    var out = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].classList &&
+          (items[i].classList.contains('active') || items[i].classList.contains('act'))) {
+        out.push(items[i]);
+      }
+    }
+    return out;
+  }
+
+  function isTranslatorVariantActive(id, labelKey) {
+    var actives = activeTranslatorElements();
+    if (actives.length !== 1) return false;
+    var el = actives[0];
+    var idStr = String(id == null ? '' : id);
+    if ((el.getAttribute(translatorAttrName()) || '') !== idStr) return false;
+    var key = normKey(labelKey || '');
+    return !!key && translatorLabelKey(el) === key;
+  }
+
+  function isOffSubtitleLabel(label) {
+    var k = normKey(label);
+    return !k || k === 'откл.' || k === 'откл' || k === 'выкл.' || k === 'выкл' ||
+      k === 'off' || k === 'без субтитров' || k === 'disabled';
+  }
+
+  function subtitleLanguageForLabel(label) {
+    var t = normKey(label);
+    if (!t) return '';
+    if (t.indexOf('русск') >= 0 || t.indexOf('russian') >= 0 || t === 'ru') return 'ru';
+    if (t.indexOf('укра') >= 0 || t.indexOf('ukrain') >= 0 || t === 'uk') return 'uk';
+    if (t.indexOf('english') >= 0 || t.indexOf('англ') >= 0 || t === 'en') return 'en';
+    return '';
+  }
+
+  function normalizeLanguageCode(raw) {
+    var s = normKey(raw);
+    if (!s) return '';
+    var code = s.split(/[-_]/)[0];
+    if (code === 'ru' || code === 'rus') return 'ru';
+    if (code === 'uk' || code === 'ukr') return 'uk';
+    if (code === 'en' || code === 'eng') return 'en';
+    if (/^[a-z]{2,3}$/.test(code)) return code;
+    return subtitleLanguageForLabel(raw);
+  }
+
+  function nativeSubtitleTracks(video) {
+    var out = [];
+    var tracks = [];
+    try { tracks = (video && video.textTracks) || []; } catch (e) { tracks = []; }
+    var seen = {};
+    for (var i = 0; i < tracks.length; i++) {
+      var tr = tracks[i] || {};
+      var kind = normKey(tr.kind || '');
+      if (kind && kind !== 'subtitles' && kind !== 'captions') continue;
+      var label = String(tr.label || tr.language || '').replace(/\s+/g, ' ').trim();
+      if (!label) label = 'Дорожка ' + (i + 1);
+      var language = normalizeLanguageCode(tr.language) || subtitleLanguageForLabel(label);
+      var baseId = 'native:' + (language || '') + ':' + normKey(label);
+      var id = baseId;
+      var n = 2;
+      while (seen[id]) { id = baseId + '#' + n; n++; }
+      seen[id] = 1;
+      out.push({
+        id: id,
+        source: 'native',
+        label: label,
+        language: language,
+        active: tr.mode === 'showing',
+        _index: i
+      });
+    }
+    return out;
+  }
+
+  function getPjsSubtitleState() {
+    var out = { supported: false, apiSupported: false, labels: [], activeLabel: '', off: true };
+    try {
+      if (window.CDNPlayer && typeof CDNPlayer.api === 'function') {
+        var raw = CDNPlayer.api('subtitles');
+        var active = CDNPlayer.api('subtitle');
+        if (Array.isArray(raw)) {
+          out.supported = true;
+          out.apiSupported = true;
+          for (var i = 0; i < raw.length; i++) {
+            var label = String(raw[i] == null ? '' : raw[i]).replace(/\s+/g, ' ').trim();
+            if (!label || isOffSubtitleLabel(label)) continue;
+            var duplicate = false;
+            for (var d = 0; d < out.labels.length; d++) {
+              if (normKey(out.labels[d]) === normKey(label)) { duplicate = true; break; }
+            }
+            if (!duplicate) out.labels.push(label);
+          }
+          var activeText = typeof active === 'string' ? active.replace(/\s+/g, ' ').trim() : '';
+          if (activeText && !isOffSubtitleLabel(activeText)) out.activeLabel = activeText;
+          out.off = !out.activeLabel;
+        }
+      }
+    } catch (e) {
+      out.supported = false;
+    }
+    if (!out.supported && subtitleMenuCache.length) {
+      for (var m = 0; m < subtitleMenuCache.length; m++) {
+        var item = subtitleMenuCache[m];
+        if (!item || isOffSubtitleLabel(item.label)) continue;
+        out.labels.push(item.label);
+        if (item.active) out.activeLabel = item.label;
+      }
+      if (out.labels.length) {
+        out.supported = true;
+        out.off = !out.activeLabel;
+      }
+    }
+    return out;
+  }
+
+  function subtitleTracksSync() {
+    var video = mainVideoElement() || findVideo();
+    var pjsState = getPjsSubtitleState();
+    var labels = pjsState.labels.slice();
+    if (pjsState.activeLabel) {
+      var hasActive = false;
+      for (var i = 0; i < labels.length; i++) {
+        if (normKey(labels[i]) === normKey(pjsState.activeLabel)) { hasActive = true; break; }
+      }
+      if (!hasActive) labels.push(pjsState.activeLabel);
+    }
+    var pjs = [];
+    var seen = {};
+    for (var j = 0; j < labels.length; j++) {
+      var label = labels[j];
+      var id = 'pjs:' + normKey(label);
+      if (!id || seen[id]) continue;
+      seen[id] = 1;
+      pjs.push({
+        id: id,
+        source: 'playerjs',
+        label: label,
+        language: subtitleLanguageForLabel(label),
+        active: !!pjsState.activeLabel && normKey(pjsState.activeLabel) === normKey(label)
+      });
+    }
+    var natives = nativeSubtitleTracks(video);
+    return {
+      tracks: pjs.concat(natives),
+      pjs: pjs,
+      native: natives,
+      pjsSupported: pjsState.apiSupported,
+      pjsOff: pjsState.off
+    };
+  }
+
+  function postPlayerAction(action, requestId, ok, reason, extra) {
+    var payload = {
+      type: 'playerAction',
+      action: action || '',
+      requestId: String(requestId || ''),
+      ok: !!ok,
+      reason: reason || ''
+    };
+    if (extra) {
+      for (var k in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, k)) payload[k] = extra[k];
+      }
+    }
+    postHostMessage(payload);
+  }
+
+  function cancelPlayerActions(reason) {
+    var why = reason || 'cancelled';
+    if (activeQualityOp && activeQualityOp.active) activeQualityOp.cancelReason = why;
+    if (activeTranslatorOp && activeTranslatorOp.active) activeTranslatorOp.cancelReason = why;
+    if (activeSubtitleOp && activeSubtitleOp.active) activeSubtitleOp.cancelReason = why;
+    subtitleCollectSeq++;
+  }
+
+  function cancelResumeStabilization() {
+    resumeStabilizeCancelled = true;
+  }
+
+  function isSettingsOpen() {
+    var root = document.getElementById('cdnplayer_settings');
+    if (!root) return false;
+    var cs = window.getComputedStyle(root);
+    return !!cs && cs.display !== 'none' && cs.visibility !== 'hidden';
+  }
+
+  function isUsableMenuControl(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    var cs = window.getComputedStyle(el);
+    return !!cs && cs.display !== 'none' && cs.visibility !== 'hidden';
+  }
+
+  function findSettingsMenuControl() {
+    var gear = document.querySelector('[data-tv-gear]');
+    if (isUsableMenuControl(gear)) return gear;
+    var cc = document.querySelector('[data-tv-cc]');
+    if (isUsableMenuControl(cc)) return cc;
+    var icon = document.querySelector('#cdnplayer_control_cc_icon0,#cdnplayer_control_cc_bg,#cdnplayer_control_cc');
+    if (isUsableMenuControl(icon)) {
+      var r = icon.getBoundingClientRect();
+      try {
+        var hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (hit && hit.closest && hit.closest('#player')) return hit;
+      } catch (e) { /* ignore */ }
+      return icon;
     }
     return null;
   }
 
-  function collectSubtitleItems() {
-    var items = [];
-    var seen = {};
-    var all = document.querySelectorAll('#player *');
-    for (var i = 0; i < all.length; i++) {
-      var e = all[i];
-      var t = (e.innerText || '').replace(/\s+/g, ' ').trim();
-      if (t !== 'Русский' && t !== 'откл.') continue;
-      var r = e.getBoundingClientRect();
-      if (r.width < 150 || r.height < 10) continue;
-      if (seen[t]) continue;
-      seen[t] = 1;
-      var cls = (e.className && e.className.toString) ? e.className.toString() : '';
-      items.push({ label: t, active: cls.indexOf('pjs-cdnplayer-active-menu') >= 0 });
+  function ensureGearControl(cb) {
+    var attempts = 0;
+    function step() {
+      try {
+        var player = document.querySelector('#oframecdnplayer') || playerElement();
+        if (player) {
+          var pr = player.getBoundingClientRect();
+          if (pr.top < 0 || pr.bottom > window.innerHeight ||
+              pr.left < 0 || pr.right > window.innerWidth) {
+            var scrollYNow = window.pageYOffset || document.documentElement.scrollTop || 0;
+            var docTop = pr.top + scrollYNow;
+            var targetY = Math.max(0, docTop - Math.max(0, (window.innerHeight - pr.height) / 2));
+            try {
+              window.scrollTo({ top: targetY, left: 0, behavior: 'instant' });
+            } catch (eS) {
+              window.scrollTo(0, targetY);
+            }
+          }
+        }
+      } catch (e0) { /* ignore */ }
+      var gear = findSettingsMenuControl();
+      if (gear) { cb(gear); return; }
+      try {
+        var player2 = document.querySelector('#oframecdnplayer') || playerElement();
+        if (player2) {
+          var pr2 = player2.getBoundingClientRect();
+          var hx = pr2.left + pr2.width / 2;
+          var hy = Math.min(window.innerHeight - 4, pr2.bottom - 24);
+          wakePlayerControlsAt(hx, hy);
+        }
+      } catch (e1) { /* ignore */ }
+      try {
+        var video = mainVideoElement() || findVideo();
+        if (video) video.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      } catch (e) { /* ignore */ }
+      try { wakePlayerControls(); } catch (e2) { /* ignore */ }
+      try { enhancePlayerControls(); } catch (e3) { /* ignore */ }
+      gear = findSettingsMenuControl();
+      if (gear) { cb(gear); return; }
+      attempts++;
+      if (attempts >= 8) { cb(null); return; }
+      window.setTimeout(step, 150);
     }
-    return items;
+    step();
   }
 
-  // Выбор пункта субтитров: label — точный текст пункта меню PlayerJS
-  // («Русский», «откл.» и т.п.), либо индекс для textTracks.
-  function setSubtitle(label) {
-    var video = findVideo();
-    if (video && video.textTracks && video.textTracks.length &&
-        typeof label === 'number') {
-      try {
-        for (var i = 0; i < video.textTracks.length; i++) {
-          video.textTracks[i].mode = i === label ? 'showing' : 'hidden';
+  function openSettingsMenu(cb) {
+    if (isSettingsOpen()) { cb(true); return; }
+    if (settingsMenuSavedScrollY === null) {
+      settingsMenuSavedScrollY = window.scrollY || 0;
+    }
+    ensureGearControl(function (gear) {
+      if (!gear) { cb(false); return; }
+      window.__tvGearClickSkip = true;
+      try { clickPlayerControl(gear); } catch (e) { /* ignore */ }
+      window.__tvGearClickSkip = false;
+      var tries = 0;
+      function waitOpen() {
+        if (isSettingsOpen()) {
+          window.setTimeout(function () { cb(true); }, 250);
+          return;
         }
-        return true;
-      } catch (e) {
-        return false;
+        tries++;
+        if (tries >= 10) { cb(false); return; }
+        window.setTimeout(waitOpen, 100);
+      }
+      window.setTimeout(waitOpen, 60);
+    });
+  }
+
+  function closeSettingsMenu(cb) {
+    function restoreScroll() {
+      if (settingsMenuSavedScrollY !== null) {
+        var y = settingsMenuSavedScrollY;
+        settingsMenuSavedScrollY = null;
+        try { window.scrollTo(0, y); } catch (e) { /* ignore */ }
       }
     }
-    if (!clickGearControl()) return false;
-    window.setTimeout(function () {
-      var row = findSettingsRow('Субтитры');
-      if (!row) { clickGearControl(); return; }
-      clickPlayerControl(row);
-      window.setTimeout(function () {
-        var all = document.querySelectorAll('#player *');
-        var best = null;
-        for (var j = 0; j < all.length; j++) {
-          var e = all[j];
-          if ((e.innerText || '').replace(/\s+/g, ' ').trim() !== label) continue;
-          var r = e.getBoundingClientRect();
-          if (r.width < 30) continue;
-          if (!best || r.width > best.w) best = { el: e, w: r.width };
+    function finish() {
+      restoreScroll();
+      cb();
+    }
+    if (!isSettingsOpen()) { finish(); return; }
+    var control = findSettingsMenuControl();
+    if (control) {
+      window.__tvGearClickSkip = true;
+      try { clickPlayerControl(control); } catch (e) { /* ignore */ }
+      window.__tvGearClickSkip = false;
+    }
+    var tries = 0;
+    function waitClosed() {
+      if (!isSettingsOpen()) { finish(); return; }
+      tries++;
+      if (tries >= 8) { finish(); return; }
+      window.setTimeout(waitClosed, 80);
+    }
+    window.setTimeout(waitClosed, 100);
+  }
+
+  function findSubtitleSettingsRow() {
+    var rows = document.querySelectorAll('#cdnplayer_settings [data-tv-control], #player [data-tv-control]');
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (!isVisible(row)) continue;
+      // В открытом подменю строка-заголовок «Субтитры Параметры» тоже может
+      // иметь data-tv-control; кликать по ней нельзя.
+      if (row.hasAttribute && row.hasAttribute('f2id')) continue;
+      var text = (row.innerText || '').replace(/\s+/g, ' ').trim();
+      if (/^(Субтитры|Subtitles)(\s|$)/i.test(text)) return row;
+    }
+    return null;
+  }
+
+  function subtitleMenuItemsVisible() {
+    var nodes = document.querySelectorAll('#cdnplayer_settings [f2id], #player [f2id]');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute('f2id') === '0') continue;
+      if (isVisible(nodes[i])) return true;
+    }
+    return false;
+  }
+
+  function collectSubtitleMenuItems(cb) {
+    openSettingsMenu(function (opened) {
+      if (!opened) { cb([]); return; }
+      var row = findSubtitleSettingsRow();
+      if (row) {
+        try { clickPlayerControl(row); } catch (e) {
+          closeSettingsMenu(function () { cb([]); });
+          return;
         }
-        if (best) clickPlayerControl(best.el);
-        else clickGearControl();
-        showOsd(label === 'откл.' ? 'Субтитры выключены' : 'Субтитры: ' + label);
-      }, 650);
-    }, 700);
+      } else if (!subtitleMenuItemsVisible()) {
+        closeSettingsMenu(function () { cb([]); });
+        return;
+      }
+      var tries = 0;
+      function readItems() {
+        var nodes = document.querySelectorAll('#cdnplayer_settings [f2id], #player [f2id]');
+        var items = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var e = nodes[i];
+          if (!isVisible(e)) continue;
+          var fid = e.getAttribute('f2id');
+          if (fid === '0') continue;
+          var txt = (e.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt === 'Параметры' || txt.indexOf('Субтитры Параметры') === 0) continue;
+          var cls = String(e.className || '');
+          items.push({ f2id: fid, label: txt, active: cls.indexOf('pjs-cdnplayer-active-menu') >= 0 });
+        }
+        if (!items.length && tries < 12) {
+          tries++;
+          window.setTimeout(readItems, 100);
+          return;
+        }
+        subtitleMenuCache = items.slice();
+        closeSettingsMenu(function () { cb(items); });
+      }
+      window.setTimeout(readItems, 160);
+    });
+  }
+
+  function clickPjsSubtitleMenu(label, wantOff, cb) {
+    var done = false;
+    function finish(ok, reason) {
+      if (done) return;
+      done = true;
+      cb(ok, reason || '');
+    }
+    openSettingsMenu(function (opened) {
+      if (!opened) { finish(false, 'menu_unavailable'); return; }
+      var row = findSubtitleSettingsRow();
+      if (row) {
+        try { clickPlayerControl(row); } catch (e) {
+          closeSettingsMenu(function () { finish(false, 'click_failed'); });
+          return;
+        }
+      } else if (!subtitleMenuItemsVisible()) {
+        closeSettingsMenu(function () { finish(false, 'track_unavailable'); });
+        return;
+      }
+      var tries = 0;
+      function findItem() {
+        var nodes = document.querySelectorAll('#cdnplayer_settings [f2id], #player [f2id]');
+        var found = null;
+        for (var i = 0; i < nodes.length; i++) {
+          var e = nodes[i];
+          if (!isVisible(e)) continue;
+          var fid = e.getAttribute('f2id');
+          if (fid === '0') continue;
+          var txt = (e.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt === 'Параметры' || txt.indexOf('Субтитры Параметры') === 0) continue;
+          var match = wantOff ? isOffSubtitleLabel(txt) : (normKey(txt) === normKey(label));
+          if (match) { found = e; break; }
+        }
+        if (!found && tries < 12) {
+          tries++;
+          window.setTimeout(findItem, 100);
+          return;
+        }
+        if (!found) {
+          closeSettingsMenu(function () { finish(false, 'track_unavailable'); });
+          return;
+        }
+        try { clickPlayerControl(found); } catch (e2) {
+          closeSettingsMenu(function () { finish(false, 'click_failed'); });
+          return;
+        }
+        window.setTimeout(function () {
+          if (isSettingsOpen()) closeSettingsMenu(function () { finish(true, 'clicked'); });
+          else finish(true, 'clicked');
+        }, 250);
+      }
+      window.setTimeout(findItem, 140);
+    });
+  }
+
+  function verifyPjsSubtitle(wantOff, label, cb) {
+    var tries = 0;
+    function checkApi() {
+      var st = getPjsSubtitleState();
+      if (st.apiSupported) {
+        var ok = wantOff ? st.off : (normKey(st.activeLabel) === normKey(label));
+        if (ok) { cb(true); return; }
+        tries++;
+        if (tries < 8) {
+          window.setTimeout(checkApi, 150);
+          return;
+        }
+      }
+      collectSubtitleMenuItems(function (items) {
+        if (wantOff) {
+          var anyActive = false;
+          for (var i = 0; i < items.length; i++) {
+            if (items[i].active && !isOffSubtitleLabel(items[i].label)) anyActive = true;
+          }
+          cb(!anyActive);
+        } else {
+          var found = false;
+          for (var j = 0; j < items.length; j++) {
+            if (items[j].active && normKey(items[j].label) === normKey(label)) found = true;
+          }
+          cb(found);
+        }
+      });
+    }
+    checkApi();
+  }
+
+  function disableAllNativeTracks() {
+    var v = mainVideoElement() || findVideo();
+    var tracks = [];
+    try { tracks = (v && v.textTracks) || []; } catch (e) { tracks = []; }
+    for (var i = 0; i < tracks.length; i++) {
+      try { tracks[i].mode = 'disabled'; } catch (e2) { /* ignore */ }
+    }
+  }
+
+  function collectSubtitleTracksAsync(requestId) {
+    var seq = ++subtitleCollectSeq;
+    var sync = subtitleTracksSync();
+    if (sync.pjsSupported || sync.native.length) {
+      postPlayerAction('collectSubtitles', requestId, true, sync.tracks.length ? 'ok' : 'empty', {
+        tracks: sync.tracks,
+        off: !sync.tracks.some(function (t) { return t.active; }),
+        pjsAvailable: sync.pjsSupported
+      });
+      return true;
+    }
+    collectSubtitleMenuItems(function (items) {
+      if (seq !== subtitleCollectSeq) return;
+      var tracks = [];
+      var seen = {};
+      for (var i = 0; i < items.length; i++) {
+        if (isOffSubtitleLabel(items[i].label)) continue;
+        var id = 'pjs:' + normKey(items[i].label);
+        if (!id || seen[id]) continue;
+        seen[id] = 1;
+        tracks.push({
+          id: id,
+          source: 'playerjs',
+          label: items[i].label,
+          language: subtitleLanguageForLabel(items[i].label),
+          active: !!items[i].active
+        });
+      }
+      postPlayerAction('collectSubtitles', requestId, true, tracks.length ? 'ok' : 'empty', {
+        tracks: tracks,
+        off: !tracks.some(function (t) { return t.active; }),
+        pjsAvailable: false
+      });
+    });
     return true;
   }
 
-  // Открывает подменю субтитров PlayerJS, собирает пункты в кэш,
-  // закрывает меню и просит Kotlin показать нативный диалог.
-  function prepareSubtitles() {
-    wakePlayerControls();
-    window.setTimeout(function () {
-      enhancePlayerControls();
-      if (!clickGearControl()) {
-        postHostMessage({ type: 'subtitlesMenu' });
-        return;
+  function setSubtitleChoice(params, requestId, desiredPlaying) {
+    params = params || {};
+    var mode = String(params.mode || 'off');
+    if (activeSubtitleOp && activeSubtitleOp.active) activeSubtitleOp.cancelReason = 'superseded';
+    var v0 = mainVideoElement() || findVideo();
+    var wasPlaying = typeof desiredPlaying === 'boolean'
+      ? desiredPlaying
+      : !!(v0 && !v0.paused && !v0.ended && !sleepStopPending);
+    if (sleepStopPending) wasPlaying = false;
+    var op = { active: true, requestId: String(requestId || ''), cancelReason: '' };
+    activeSubtitleOp = op;
+
+    function restorePause() {
+      var v = mainVideoElement() || findVideo();
+      if (!v) return;
+      if (wasPlaying && !sleepStopPending) {
+        if (v.paused && !v.ended) { try { playPlayer(); } catch (e) { /* ignore */ } }
+      } else if (!v.paused) {
+        try { pausePlayer(); } catch (e2) { /* ignore */ }
       }
-      window.setTimeout(function () {
-        var row = findSettingsRow('Субтитры');
-        if (!row) {
-          clickGearControl();
-          postHostMessage({ type: 'subtitlesMenu' });
-          return;
+    }
+
+    function finish(ok, reason) {
+      if (!op.active) return;
+      op.active = false;
+      if (activeSubtitleOp === op) activeSubtitleOp = null;
+      if (ok) restorePause();
+      var subs = subtitleTracksSync();
+      var active = null;
+      for (var i = 0; i < subs.tracks.length; i++) {
+        if (subs.tracks[i].active) { active = subs.tracks[i]; break; }
+      }
+      var v = mainVideoElement() || findVideo();
+      postPlayerAction('subtitle', op.requestId, ok, reason || '', {
+        off: !active,
+        activeId: active ? active.id : '',
+        activeLabel: active ? active.label : '',
+        language: active ? active.language : '',
+        paused: v ? !!v.paused : true,
+        playing: v ? (!v.paused && !v.ended) : false
+      });
+    }
+
+    function cancelled() {
+      if (op.cancelReason) { finish(false, op.cancelReason); return true; }
+      if (sleepStopPending) { finish(false, 'sleep_stop'); return true; }
+      return false;
+    }
+
+    if (mode === 'off') {
+      disableAllNativeTracks();
+      var layer0 = document.getElementById('pjs_cdnplayer_subtitle');
+      if (layer0) layer0.setAttribute('data-tv-sub-off', '1');
+      var pjs0 = getPjsSubtitleState();
+      var hasPjs = pjs0.supported
+        ? (pjs0.labels.length > 0 || !pjs0.off)
+        : (subtitleMenuCache.length > 0);
+      function confirmOffWithoutMenu() {
+        var layer = document.getElementById('pjs_cdnplayer_subtitle');
+        if (layer) layer.setAttribute('data-tv-sub-off', '1');
+        disableAllNativeTracks();
+        finish(true, 'off');
+      }
+      if (pjs0.supported && (pjs0.off || !hasPjs)) {
+        confirmOffWithoutMenu();
+        return true;
+      }
+      if (!pjs0.supported && !hasPjs) {
+        clickPjsSubtitleMenu('', true, function (clicked, reason) {
+          if (cancelled()) return;
+          if (clicked || reason === 'track_unavailable' || reason === 'menu_unavailable') {
+            confirmOffWithoutMenu();
+          } else {
+            finish(false, reason || 'off_failed');
+          }
+        });
+        return true;
+      }
+      clickPjsSubtitleMenu('', true, function (clicked, reason) {
+        if (cancelled()) return;
+        if (!clicked) { finish(false, reason || 'off_failed'); return; }
+        var layer = document.getElementById('pjs_cdnplayer_subtitle');
+        if (layer) layer.setAttribute('data-tv-sub-off', '1');
+        verifyPjsSubtitle(true, '', function (confirmed) {
+          if (cancelled()) return;
+          if (confirmed) confirmOffWithoutMenu();
+          else finish(false, 'off_unconfirmed');
+        });
+      });
+      return true;
+    }
+
+    if (mode === 'track') {
+      var source = String(params.source || 'playerjs');
+      var wantedId = String(params.id || '');
+      var wantedLabel = String(params.label || '').replace(/\s+/g, ' ').trim();
+      if (!wantedId) { finish(false, 'track_unavailable'); return false; }
+      if (source === 'native') {
+        var applyNativeTrack = function () {
+          disableAllNativeTracks();
+          var v = mainVideoElement() || findVideo();
+          var list = nativeSubtitleTracks(v);
+          var target = null;
+          for (var i = 0; i < list.length; i++) {
+            if (list[i].id === wantedId) { target = list[i]; break; }
+          }
+          if (!target) { finish(false, 'track_unavailable'); return; }
+          var tracks = [];
+          try { tracks = (v && v.textTracks) || []; } catch (e) { tracks = []; }
+          try {
+            for (var j = 0; j < tracks.length; j++) {
+              tracks[j].mode = (j === target._index ? 'showing' : 'disabled');
+            }
+          } catch (e2) {
+            finish(false, 'native_failed');
+            return;
+          }
+          var after = nativeSubtitleTracks(v);
+          var active = null;
+          for (var k = 0; k < after.length; k++) {
+            if (after[k].active) { active = after[k]; break; }
+          }
+          if (!active || active.id !== wantedId) {
+            finish(false, 'track_unconfirmed');
+            return;
+          }
+          var layer = document.getElementById('pjs_cdnplayer_subtitle');
+          if (layer) layer.setAttribute('data-tv-sub-off', '1');
+          finish(true, 'selected');
+        };
+        var pjsState = getPjsSubtitleState();
+        var pjsListed = pjsState.supported
+          ? (pjsState.labels.length > 0 || !pjsState.off)
+          : (subtitleMenuCache.length > 0);
+        if (!pjsListed) {
+          applyNativeTrack();
+          return true;
         }
-        clickPlayerControl(row);
-        window.setTimeout(function () {
-          subtitleItemsCache = collectSubtitleItems();
-          clickGearControl();
-          window.setTimeout(function () {
-            postHostMessage({ type: 'subtitlesMenu' });
-          }, 300);
-        }, 650);
-      }, 700);
-    }, 250);
+        clickPjsSubtitleMenu('', true, function () {
+          if (cancelled()) return;
+          applyNativeTrack();
+        });
+        return true;
+      }
+      disableAllNativeTracks();
+      var pjsNow = getPjsSubtitleState();
+      if (pjsNow.apiSupported) {
+        var present = false;
+        for (var pi = 0; pi < pjsNow.labels.length; pi++) {
+          if (normKey(pjsNow.labels[pi]) === normKey(wantedLabel)) { present = true; break; }
+        }
+        if (!present) { finish(false, 'track_unavailable'); return true; }
+      }
+      clickPjsSubtitleMenu(wantedLabel, false, function (clicked, reason) {
+        if (cancelled()) return;
+        if (!clicked) { finish(false, reason || 'track_unavailable'); return; }
+        verifyPjsSubtitle(false, wantedLabel, function (confirmed) {
+          if (cancelled()) return;
+          if (!confirmed) { finish(false, 'track_unconfirmed'); return; }
+          var layer = document.getElementById('pjs_cdnplayer_subtitle');
+          if (layer) layer.removeAttribute('data-tv-sub-off');
+          finish(true, 'selected');
+        });
+      });
+      return true;
+    }
+
+    finish(false, 'bad_request');
+    return false;
+  }
+
+  function setSubtitle(label) {
+    var text = String(label == null ? '' : label).replace(/\s+/g, ' ').trim();
+    if (typeof label === 'number') {
+      var v = mainVideoElement() || findVideo();
+      var tracks = (v && v.textTracks) || [];
+      if (label >= 0 && label < tracks.length) {
+        for (var i = 0; i < tracks.length; i++) {
+          try { tracks[i].mode = (i === label ? 'showing' : 'disabled'); } catch (e) { /* ignore */ }
+        }
+        return true;
+      }
+      return false;
+    }
+    if (isOffSubtitleLabel(text)) {
+      return setSubtitleChoice({ mode: 'off' }, 'legacy-sub-' + Date.now(), undefined);
+    }
+    return setSubtitleChoice({
+      mode: 'track', source: 'playerjs', id: 'pjs:' + normKey(text), label: text
+    }, 'legacy-sub-' + Date.now(), undefined);
+  }
+
+  function prepareSubtitles() {
+    postHostMessage({ type: 'subtitlesMenu' });
   }
 
   // Сайт рисует переводы/серии/сезоны то не-ссылками (span/li — выбор идёт
@@ -1660,6 +2453,7 @@
       return el;
     }
     clickAjaxItem(el);
+    window.setTimeout(function () { sendCardMeta(true); }, 1200);
     return el;
   }
 
@@ -1675,23 +2469,22 @@
   function switchTranslatorItem(el, time, wasPlaying) {
     var attr = RESUME.translatorAttr || 'data-translator_id';
     var translatorId = el.getAttribute(attr) || '';
+    var translatorLabel = translatorRawLabel(el);
     var episode = activeEpisodeInfo();
     clickAjaxItem(el);
     if (episode) {
-      restoreEpisodeAfterTranslator(translatorId, episode, time, wasPlaying);
+      restoreEpisodeAfterTranslator(translatorId, translatorLabel, episode, time, wasPlaying);
     } else {
       keepPlaybackPosition(time, true, wasPlaying);
     }
   }
 
-  function restoreEpisodeAfterTranslator(translatorId, episode, time, wasPlaying) {
-    var attr = RESUME.translatorAttr || 'data-translator_id';
+  function restoreEpisodeAfterTranslator(translatorId, translatorLabel, episode, time, wasPlaying) {
     var started = Date.now();
     var stage = 'waitReady';
+    var translatorKey = normKey(translatorLabel || '');
     function translatorActive() {
-      var active = document.querySelector(RESUME.translator + '.active') ||
-        document.querySelector(RESUME.translator + '.act');
-      return !!active && (active.getAttribute(attr) || '') === String(translatorId);
+      return isTranslatorVariantActive(translatorId, translatorKey);
     }
     function tick() {
       if (Date.now() - started > 20000) {
@@ -1740,22 +2533,250 @@
     window.setTimeout(tick, 250);
   }
 
-  function setTranslator(id) {
-    if (!RESUME.translator) return false;
+  function setTranslatorById(id, requestId, desiredPlaying, expectedLabel) {
     var attr = RESUME.translatorAttr || 'data-translator_id';
-    var el = document.querySelector(RESUME.translator + '[' + attr + '="' + id + '"]');
-    if (!el) return false;
-    if (!el.classList.contains('active') && !el.classList.contains('act')) {
-      var video = findVideo();
-      var time = video ? video.currentTime : 0;
-      var wasPlaying = !!video && !video.paused && !video.ended;
-      try {
-        switchTranslatorItem(el, time, wasPlaying);
-      } catch (e) {
-        return false;
+    var idStr = String(id == null ? '' : id);
+    var wantedLabel = normKey(expectedLabel || '');
+    var target = findTranslatorVariant(idStr, expectedLabel || '');
+    if (!target) {
+      var sameIdCount = translatorElementsById(idStr).length;
+      postPlayerAction('translator', requestId, false,
+        (sameIdCount > 0 && !wantedLabel) ? 'translator_ambiguous' : 'missing_translator', {
+          translatorId: idStr
+        });
+      return false;
+    }
+    var targetLabel = translatorRawLabel(target);
+    var targetKey = wantedLabel || translatorLabelKey(target);
+    if (!targetKey) {
+      postPlayerAction('translator', requestId, false, 'missing_translator', {
+        translatorId: idStr
+      });
+      return false;
+    }
+    if (target.classList && target.classList.contains('disabled')) {
+      postPlayerAction('translator', requestId, false, 'translator_disabled', {
+        translatorId: idStr, label: targetLabel
+      });
+      return false;
+    }
+    if (isTranslatorVariantActive(idStr, targetKey)) {
+      if (typeof desiredPlaying === 'boolean') {
+        var va = mainVideoElement() || findVideo();
+        if (va) {
+          if (desiredPlaying && !sleepStopPending) {
+            if (va.paused && !va.ended) { try { playPlayer(); } catch (e) { /* ignore */ } }
+          } else if (!va.paused) {
+            try { pausePlayer(); } catch (e2) { /* ignore */ }
+          }
+        }
+      }
+      postPlayerAction('translator', requestId, true, 'already_active', {
+        translatorId: idStr,
+        label: targetLabel,
+        episodePreserved: true,
+        position: true,
+        alreadyActive: true
+      });
+      return true;
+    }
+
+    if (activeTranslatorOp && activeTranslatorOp.active) {
+      activeTranslatorOp.cancelReason = 'superseded';
+    }
+    cancelResumeStabilization();
+    var video0 = mainVideoElement() || findVideo();
+    var targetTime = video0 ? Math.max(0, Number(video0.currentTime) || 0) : 0;
+    var wasPlaying = typeof desiredPlaying === 'boolean'
+      ? desiredPlaying
+      : !!(video0 && !video0.paused && !video0.ended && !sleepStopPending);
+    if (sleepStopPending) wasPlaying = false;
+    var fromEpisode = currentEpisodeInfo();
+    var hasEpisode = !!(fromEpisode && fromEpisode.season && fromEpisode.episode);
+    var op = { active: true, requestId: String(requestId || ''), cancelReason: '' };
+    activeTranslatorOp = op;
+    pendingSeek = null;
+    subtitleMenuCache = [];
+    var started = Date.now();
+    var stage = 'waitTranslator';
+    var stageStarted = started;
+    var attempts = 0;
+    var seeks = 0;
+    var confirmed = 0;
+    var episodeClicked = false;
+
+    function translatorBusy() {
+      return !!document.querySelector(RESUME.translator + '.disabled');
+    }
+    function finish(ok, reason, extra) {
+      if (!op.active) return;
+      op.active = false;
+      if (activeTranslatorOp === op) activeTranslatorOp = null;
+      var actives = activeTranslatorElements();
+      var active = actives.length === 1 ? actives[0] : null;
+      var v = mainVideoElement() || findVideo();
+      var epFinal = hasEpisode ? findEpisodeItem(fromEpisode) : null;
+      var out = {
+        translatorId: active ? (active.getAttribute(attr) || '') : idStr,
+        label: active ? translatorRawLabel(active) : targetLabel,
+        episodePreserved: !hasEpisode || (!!epFinal && isActiveItem(epFinal)),
+        position: Math.abs((v ? Number(v.currentTime) || 0 : 0) - targetTime) <= 2.5,
+        time: v ? Math.max(0, Number(v.currentTime) || 0) : 0,
+        paused: v ? !!v.paused : true,
+        playing: v ? (!v.paused && !v.ended) : false
+      };
+      if (extra) {
+        for (var k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) out[k] = extra[k];
+        }
+      }
+      postPlayerAction('translator', op.requestId, ok, reason || '', out);
+    }
+    function cancelled() {
+      if (!op.active) return true;
+      if (op.cancelReason) { finish(false, op.cancelReason); return true; }
+      if (sleepStopPending) { finish(false, 'sleep_stop'); return true; }
+      if (Date.now() - started > 30000) { finish(false, 'timeout'); return true; }
+      return false;
+    }
+    function schedule(ms) {
+      window.setTimeout(tick, ms || 250);
+    }
+    function ensureDesiredPause(v) {
+      if (wasPlaying && !sleepStopPending) {
+        if (v.paused && !v.ended) { try { playPlayer(); } catch (e) { /* ignore */ } }
+      } else if (!v.paused) {
+        try { pausePlayer(); } catch (e2) { /* ignore */ }
       }
     }
+    function tick() {
+      if (!op.active) return;
+      if (cancelled()) return;
+      attempts++;
+      if (attempts > 140) { finish(false, 'timeout'); return; }
+      if (stage === 'waitTranslator') {
+        if (translatorBusy()) { schedule(220); return; }
+        // Подтверждаем именно выбранный вариант (ID+название): другой
+        // элемент с тем же ID активным не считается.
+        if (!isTranslatorVariantActive(idStr, targetKey)) {
+          finish(false, 'switch_failed');
+          return;
+        }
+        if (!hasEpisode) {
+          stage = 'restorePosition';
+          stageStarted = Date.now();
+          seeks = 0;
+          confirmed = 0;
+          schedule(220);
+          return;
+        }
+        stage = 'waitEpisode';
+        stageStarted = Date.now();
+        schedule(150);
+        return;
+      }
+      if (stage === 'waitEpisode') {
+        var epItem = findEpisodeItem(fromEpisode);
+        if (!epItem) {
+          if (Date.now() - stageStarted > 2400) {
+            finish(false, 'episode_unavailable');
+            return;
+          }
+          schedule(220);
+          return;
+        }
+        if (!isActiveItem(epItem)) {
+          if (!episodeClicked) {
+            episodeClicked = true;
+            try { clickAjaxItem(epItem); } catch (e3) {
+              finish(false, 'episode_unavailable');
+              return;
+            }
+          }
+          if (Date.now() - stageStarted > 12000) {
+            finish(false, 'episode_unavailable');
+            return;
+          }
+          schedule(250);
+          return;
+        }
+        if (translatorBusy() || document.querySelector(RESUME.episode + '.disabled')) {
+          if (Date.now() - stageStarted > 12000) {
+            finish(false, 'episode_unavailable');
+            return;
+          }
+          schedule(250);
+          return;
+        }
+        stage = 'restorePosition';
+        stageStarted = Date.now();
+        seeks = 0;
+        confirmed = 0;
+        schedule(220);
+        return;
+      }
+      var v = mainVideoElement() || findVideo();
+      if (!v) {
+        if (Date.now() - stageStarted > 12000) { finish(false, 'video_lost'); return; }
+        schedule(220);
+        return;
+      }
+      if (v.readyState >= 1 && isFinite(v.duration) && v.duration > 0) {
+        var diff = Math.abs((Number(v.currentTime) || 0) - targetTime);
+        if (diff > 2.0 && seeks < 4) {
+          seeks++;
+          try { v.currentTime = targetTime; } catch (e4) { /* ignore */ }
+          try { playerApi('seek', targetTime); } catch (e5) { /* ignore */ }
+          if (!wasPlaying && !v.paused) {
+            try { pausePlayer(); } catch (e6) { /* ignore */ }
+          }
+          schedule(320);
+          return;
+        }
+        if (diff <= 2.0) {
+          ensureDesiredPause(v);
+          var stateOk = wasPlaying
+            ? (!v.paused && !sleepStopPending)
+            : !!v.paused;
+          if (stateOk) {
+            if (confirmed >= 1) {
+              finish(true, 'switched', {
+                quality: readQualityLabel()
+              });
+              return;
+            }
+            confirmed++;
+          } else {
+            confirmed = 0;
+          }
+        }
+      }
+      if (Date.now() - stageStarted > 20000) {
+        finish(false, 'position_timeout');
+        return;
+      }
+      schedule(260);
+    }
+
+    try {
+      clickAjaxItem(target);
+    } catch (e7) {
+      finish(false, 'click_failed');
+      return false;
+    }
+    window.setTimeout(tick, 220);
     return true;
+  }
+
+  function setTranslator(id) {
+    // Совместимая обёртка: при дубле ID без названия вариант не угадываем.
+    if (!RESUME.translator) return false;
+    var byId = translatorElementsById(id);
+    if (byId.length !== 1) return false;
+    var el = byId[0];
+    var label = translatorRawLabel(el);
+    if (isTranslatorVariantActive(id, translatorLabelKey(el))) return true;
+    return setTranslatorById(id, 'legacy-t-' + Date.now(), undefined, label);
   }
 
   // После смены перевода/качества плеер перезагружает поток с нуля.
@@ -1849,99 +2870,217 @@
     return true;
   }
 
-  // Меняет качество. Сначала пробуем прямой PlayerJS API: он не зависит от
-  // раскладки полноэкранного плеера и не открывает обрезанное popup-меню.
-  // Если API недоступен или качество не найдено, остаётся прежний fallback
-  // через шестерёнку PlayerJS.
-  function setQuality(name) {
-    var currentVideo = findVideo();
-    var time = currentVideo ? currentVideo.currentTime : 0;
-    var wasPlaying = !!currentVideo && !currentVideo.paused && !currentVideo.ended;
+  function cleanQualityLabel(raw) {
+    var text = String(raw == null ? '' : raw);
+    text = text.replace(/<[^>]*>/g, ' ');
+    return text.replace(/\s+/g, ' ').trim();
+  }
 
+  function normalizeComparable(raw) {
+    return cleanQualityLabel(raw).toLowerCase();
+  }
+
+  function getQualityInfo() {
+    var result = { valid: false, options: [], current: '' };
     try {
-      if (window.CDNPlayer && typeof window.CDNPlayer.api === 'function') {
-        var qualitiesRaw = window.CDNPlayer.api('qualities');
-        var qualities = [];
-        if (Array.isArray(qualitiesRaw)) {
-          qualities = qualitiesRaw;
-        } else if (qualitiesRaw != null) {
-          qualities = String(qualitiesRaw).split(/[,;|]/);
+      if (!window.CDNPlayer || typeof CDNPlayer.api !== 'function') return result;
+      var currentRaw = '';
+      try { currentRaw = CDNPlayer.api('quality'); } catch (e) { currentRaw = ''; }
+      result.current = cleanQualityLabel(currentRaw);
+      var rawList = CDNPlayer.api('qualities');
+      var list = [];
+      if (Array.isArray(rawList)) list = rawList;
+      else if (typeof rawList === 'string' && rawList.trim()) list = rawList.split(/[,;|]/);
+      else return result;
+      if (!list.length) return result;
+      var options = [];
+      for (var i = 0; i < list.length; i++) {
+        if (typeof list[i] !== 'string') {
+          return { valid: false, options: [], current: result.current };
         }
-        var targetIndex = -1;
-        var wanted = String(name || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-        for (var qi = 0; qi < qualities.length; qi++) {
-          var candidate = String(qualities[qi] || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-          if (candidate && candidate === wanted) {
-            targetIndex = qi;
-            break;
-          }
+        var label = cleanQualityLabel(list[i]);
+        if (!label) {
+          return { valid: false, options: [], current: result.current };
         }
-        if (targetIndex >= 0) {
-          window.CDNPlayer.api('quality', targetIndex);
-          keepPlaybackPosition(time, true, wasPlaying);
-          showOsd('Качество: ' + name);
-          return true;
-        }
+        options.push({
+          index: i,
+          label: label,
+          premium: /pjs-prem-quality|prem-icon/i.test(list[i]),
+          active: normalizeComparable(label) === normalizeComparable(result.current)
+        });
       }
+      result.valid = options.length > 0;
+      result.options = options;
+    } catch (e2) {
+      result.valid = false;
+      result.options = [];
+    }
+    return result;
+  }
+
+  function readQualityLabel() {
+    try {
+      if (!window.CDNPlayer || typeof CDNPlayer.api !== 'function') return '';
+      return cleanQualityLabel(CDNPlayer.api('quality'));
     } catch (e) {
-      /* прямой API недоступен — пробуем старый путь через шестерёнку */
+      return '';
+    }
+  }
+
+  // Меняет качество по индексу подтверждённого списка PlayerJS, сохраняя
+  // позицию/паузу/серию/перевод и подтверждая фактическое состояние.
+  function setQualityByIndex(index, expectedLabel, requestId, desiredPlaying) {
+    var info = getQualityInfo();
+    var target = null;
+    for (var i = 0; i < info.options.length; i++) {
+      var opt = info.options[i];
+      if (opt.index === index &&
+          normalizeComparable(opt.label) === normalizeComparable(expectedLabel)) {
+        target = opt;
+        break;
+      }
+    }
+    if (!info.valid || !target) {
+      postPlayerAction('quality', requestId, false, 'quality_unavailable', {
+        expected: cleanQualityLabel(expectedLabel),
+        actual: info.current
+      });
+      return false;
+    }
+    if (activeQualityOp && activeQualityOp.active) activeQualityOp.cancelReason = 'superseded';
+    cancelResumeStabilization();
+    var v0 = mainVideoElement() || findVideo();
+    var targetTime = v0 ? Math.max(0, Number(v0.currentTime) || 0) : 0;
+    var wasPlaying = typeof desiredPlaying === 'boolean'
+      ? desiredPlaying
+      : !!(v0 && !v0.paused && !v0.ended && !sleepStopPending);
+    if (sleepStopPending) wasPlaying = false;
+    var startQuality = normalizeComparable(info.current);
+    var op = { active: true, requestId: String(requestId || ''), cancelReason: '' };
+    activeQualityOp = op;
+    pendingSeek = null;
+    var started = Date.now();
+    var attempts = 0;
+    var seeks = 0;
+    var confirmed = 0;
+
+    function finish(ok, reason) {
+      if (!op.active) return;
+      op.active = false;
+      if (activeQualityOp === op) activeQualityOp = null;
+      var v = mainVideoElement() || findVideo();
+      var actual = readQualityLabel();
+      postPlayerAction('quality', op.requestId, ok, reason || '', {
+        expected: target.label,
+        actual: actual,
+        index: target.index,
+        time: v ? Math.max(0, Number(v.currentTime) || 0) : 0,
+        paused: v ? !!v.paused : true,
+        position: Math.abs((v ? Number(v.currentTime) || 0 : 0) - targetTime) <= 2.5,
+        playing: v ? (!v.paused && !v.ended) : false
+      });
     }
 
-    wakePlayerControls();
-    window.setTimeout(function () {
-      enhancePlayerControls();
-      var gear = document.querySelector('[data-tv-gear]');
-      if (!gear) return;
-      window.__tvGearClickSkip = true;
-      clickPlayerControl(gear);
-      window.__tvGearClickSkip = false;
+    function restorePauseAfterSwitch() {
+      var v = mainVideoElement() || findVideo();
+      if (!v) return false;
+      if (wasPlaying && !sleepStopPending) {
+        if (v.paused && !v.ended) { try { playPlayer(); } catch (e) { /* ignore */ } }
+      } else if (!v.paused) {
+        try { pausePlayer(); } catch (e2) { /* ignore */ }
+      }
+      return true;
+    }
 
-      window.setTimeout(function () {
-        var rows = document.querySelectorAll('#player [data-tv-control]');
-        var qualityRow = null;
-        for (var i = 0; i < rows.length; i++) {
-          var text = (rows[i].innerText || '').replace(/\s+/g, ' ').trim();
-          if (text.indexOf('Качество') === 0) {
-            qualityRow = rows[i];
-            break;
+    if (normalizeComparable(info.current) === normalizeComparable(target.label)) {
+      if (typeof desiredPlaying === 'boolean') restorePauseAfterSwitch();
+      finish(true, 'already_selected');
+      return true;
+    }
+
+    try {
+      window.CDNPlayer.api('quality', target.index);
+    } catch (e3) {
+      finish(false, 'api_error');
+      return false;
+    }
+
+    function tick() {
+      if (!op.active) return;
+      if (op.cancelReason) { finish(false, op.cancelReason); return; }
+      if (sleepStopPending) { finish(false, 'sleep_stop'); return; }
+      if (Date.now() - started > 15000 || attempts > 55) {
+        finish(false, 'timeout');
+        return;
+      }
+      attempts++;
+      var cur = normalizeComparable(readQualityLabel());
+      var v = mainVideoElement() || findVideo();
+      if (cur === normalizeComparable(target.label) && v && v.readyState >= 1 &&
+          isFinite(v.duration) && v.duration > 0) {
+        var diff = Math.abs((Number(v.currentTime) || 0) - targetTime);
+        if (diff > 2.0 && seeks < 3) {
+          seeks++;
+          try { v.currentTime = targetTime; } catch (e4) { /* ignore */ }
+          try { playerApi('seek', targetTime); } catch (e5) { /* ignore */ }
+          if (!wasPlaying && !v.paused) {
+            try { pausePlayer(); } catch (e6) { /* ignore */ }
+          }
+          window.setTimeout(tick, 350);
+          return;
+        }
+        if (diff <= 2.0) {
+          if (wasPlaying) {
+            if (v.paused && !sleepStopPending) {
+              try { playPlayer(); } catch (e7) { /* ignore */ }
+            }
+          } else if (!v.paused) {
+            try { pausePlayer(); } catch (e8) { /* ignore */ }
+          }
+          var stateOk = wasPlaying
+            ? (!v.paused && !sleepStopPending)
+            : !!v.paused;
+          if (stateOk) {
+            if (confirmed >= 1) { finish(true, 'confirmed'); return; }
+            confirmed++;
+          } else {
+            confirmed = 0;
           }
         }
-        if (!qualityRow) return;
-        clickPlayerControl(qualityRow);
-
-        window.setTimeout(function () {
-          var option = findQualityOption(name);
-          if (option) {
-            clickPlayerControl(option);
-            keepPlaybackPosition(time, true, wasPlaying);
-          }
-        }, 500);
-      }, 450);
-    }, 250);
+      } else if (cur && cur !== startQuality &&
+          cur !== normalizeComparable(target.label) && Date.now() - started > 2500) {
+        finish(false, 'quality_mismatch');
+        return;
+      }
+      window.setTimeout(tick, 280);
+    }
+    window.setTimeout(tick, 250);
     return true;
   }
 
-  // Пункты подменю качества не получают data-tv-control (PlayerJS
-  // перерисовывает их после открытия), поэтому ищем по точному тексту.
-  function findQualityOption(name) {
-    var player = playerElement();
-    if (!player) return null;
-    var nodes = player.getElementsByTagName('*');
-    var best = null;
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (el.tagName === 'VIDEO' || el.tagName === 'STYLE' || el.tagName === 'SCRIPT') continue;
-      var text = (el.innerText || '').replace(/\s+/g, ' ').trim();
-      if (text !== name) continue;
-      var cursor = '';
-      try { cursor = window.getComputedStyle(el).cursor; } catch (e) { continue; }
-      if (cursor !== 'pointer') continue;
-      if (!isVisible(el)) continue;
-      var rect = el.getBoundingClientRect();
-      var area = rect.width * rect.height;
-      if (!best || area > best.area) best = { el: el, area: area };
+  function setQuality(name, requestId, desiredPlaying) {
+    var wanted = normalizeComparable(name);
+    var info = getQualityInfo();
+    var req = requestId || ('legacy-q-' + Date.now());
+    if (!info.valid) {
+      if (requestId) {
+        postPlayerAction('quality', req, false, 'quality_unavailable', {
+          expected: cleanQualityLabel(name), actual: info.current
+        });
+      }
+      return false;
     }
-    return best ? best.el : null;
+    for (var i = 0; i < info.options.length; i++) {
+      if (normalizeComparable(info.options[i].label) === wanted) {
+        return setQualityByIndex(info.options[i].index, info.options[i].label, req, desiredPlaying);
+      }
+    }
+    if (requestId) {
+      postPlayerAction('quality', req, false, 'quality_unavailable', {
+        expected: cleanQualityLabel(name), actual: info.current
+      });
+    }
+    return false;
   }
 
   function keepControlsAwake() {
@@ -2050,57 +3189,203 @@
     return true;
   }
 
-  /* ---------- Прогресс и «Продолжить» (FR-4) ---------- */
+  /* ---------- Метаданные карточки, прогресс и «Продолжить» (FR-4, FR-11) ---------- */
 
   var RESUME = CONFIG.resume || {};
   var lastProgressSent = 0;
+  var lastCardMetaKey = '';
   var resumeInProgress = false;
   var resumeEntry = null;
+  var resumeGeneration = 0;
+  var resumeTimers = [];
+  var lastUserGestureAt = 0;
+
+  function normText(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function unsafeTitle(title) {
+    var t = normText(title).toLowerCase();
+    if (!t) return true;
+    var markers = [
+      'проверяем, что вы не бот', 'проверка браузера', 'checking your browser',
+      'just a moment', 'ddos-guard', 'attention required', 'access denied'
+    ];
+    for (var i = 0; i < markers.length; i++) {
+      if (t.indexOf(markers[i]) >= 0) return true;
+    }
+    return false;
+  }
+
+  function findPostElement() {
+    var selectors = [];
+    if (RESUME.contentId) selectors.push(RESUME.contentId);
+    selectors.push('[data-post_id]', 'input[name="post_id"]', '#post_id');
+    for (var s = 0; s < selectors.length; s++) {
+      var el = null;
+      try { el = document.querySelector(selectors[s]); } catch (e) { el = null; }
+      if (!el) continue;
+      var id = el.getAttribute('data-post_id') || el.value || el.getAttribute('value') || '';
+      id = normText(id);
+      if (id && /^[A-Za-z0-9_-]{1,64}$/.test(id)) return { el: el, id: id };
+    }
+    return null;
+  }
+
+  function pageTitle() {
+    var selectors = ['.b-post__title', 'h1', 'meta[property="og:title"]'];
+    for (var i = 0; i < selectors.length; i++) {
+      var el = null;
+      try { el = document.querySelector(selectors[i]); } catch (e) { el = null; }
+      if (!el) continue;
+      var text = el.tagName === 'META' ? el.getAttribute('content') : el.innerText;
+      text = normText(text);
+      if (text) return text.slice(0, 200);
+    }
+    return normText(document.title).slice(0, 200);
+  }
+
+  function pageYear() {
+    try {
+      var lnk = document.querySelector('.b-post__info a[href*="/year/"]');
+      if (lnk) {
+        var m = normText(lnk.innerText || lnk.textContent).match(/\b(18|19|20)\d{2}\b/);
+        if (m) return Number(m[0]);
+      }
+      var info = document.querySelector('.b-post__info');
+      if (info) {
+        var t = normText(info.innerText || info.textContent);
+        var m2 = t.match(/\b(18|19|20)\d{2}\b/);
+        if (m2) return Number(m2[0]);
+      }
+    } catch (e) { /* ignore */ }
+    var urlMatch = location.pathname.match(/-((?:18|19|20)\d{2})\.html$/);
+    return urlMatch ? Number(urlMatch[1]) : '';
+  }
+
+  function pagePoster() {
+    var selectors = [
+      'meta[property="og:image"]', 'meta[name="twitter:image"]',
+      '.b-post__poster img', '.b-sidecover img', '.b-post__infotable_left img'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var el = null;
+      try { el = document.querySelector(selectors[i]); } catch (e) { el = null; }
+      if (!el) continue;
+      var raw = el.tagName === 'META'
+        ? el.getAttribute('content')
+        : (el.getAttribute('src') || el.getAttribute('data-src') || '');
+      raw = normText(raw);
+      if (!raw || /^data:/i.test(raw)) continue;
+      try {
+        var u = new URL(raw, location.href);
+        if (u.protocol === 'https:') return u.href;
+      } catch (e) { /* ignore */ }
+    }
+    return '';
+  }
+
+  function isActiveItem(el) {
+    return !!(el && el.classList &&
+      (el.classList.contains('active') || el.classList.contains('act')));
+  }
+
+  function activeTranslatorItem() {
+    if (!RESUME.translator) return null;
+    return document.querySelector(RESUME.translator + '.active') ||
+      document.querySelector(RESUME.translator + '.act');
+  }
+
+  function activeEpisodeItem() {
+    if (!RESUME.episode) return null;
+    return document.querySelector(RESUME.episode + '.active') ||
+      document.querySelector(RESUME.episode + '.act');
+  }
+
+  function translatorAttrName() {
+    return RESUME.translatorAttr || 'data-translator_id';
+  }
+
+  function translatorNameOf(el) {
+    if (!el) return '';
+    var name = normText(el.innerText || el.textContent).slice(0, 120);
+    if (/^\d+$/.test(name)) return '';
+    return name;
+  }
+
+  function collectCardMeta() {
+    if (!TITLE_PAGE.test(location.pathname)) return null;
+    var title = pageTitle();
+    if (unsafeTitle(title)) return null;
+    var post = findPostElement();
+    var translator = activeTranslatorItem();
+    var episode = activeEpisodeItem();
+    var year = pageYear();
+    var poster = pagePoster();
+    return {
+      url: location.href,
+      title: title,
+      content_id: post ? post.id : '',
+      kind: location.pathname.split('/')[1] || '',
+      season: episode && RESUME.seasonAttr ? (episode.getAttribute(RESUME.seasonAttr) || '') : '',
+      episode: episode && RESUME.episodeAttr ? (episode.getAttribute(RESUME.episodeAttr) || '') : '',
+      translator: translator && RESUME.translatorAttr
+        ? (translator.getAttribute(translatorAttrName()) || '') : '',
+      translator_name: translatorNameOf(translator),
+      poster: poster,
+      year: year || ''
+    };
+  }
+
+  function sendCardMeta(force) {
+    var meta = collectCardMeta();
+    if (!meta) return;
+    var key = [meta.url, meta.title, meta.content_id, meta.kind, meta.season,
+      meta.episode, meta.translator, meta.poster, meta.year].join('|');
+    if (!force && key === lastCardMetaKey) return;
+    lastCardMetaKey = key;
+    meta.type = 'cardMeta';
+    postHostMessage(meta);
+  }
+
+  function scheduleCardMeta() {
+    var delays = [0, 350, 900, 1800, 3500];
+    for (var i = 0; i < delays.length; i++) {
+      window.setTimeout(function () { sendCardMeta(false); }, delays[i]);
+    }
+  }
+
+  function activeSubtitleTrackInfo() {
+    var subs = subtitleTracksSync();
+    for (var i = 0; i < subs.tracks.length; i++) {
+      if (subs.tracks[i].active) return subs.tracks[i];
+    }
+    return null;
+  }
 
   function collectProgress() {
-    var video = findVideo();
+    var video = mainVideoElement() || findVideo();
     if (!video) return null;
-
-    var post = RESUME.contentId ? document.querySelector(RESUME.contentId) : null;
-    var translator = null;
-    if (RESUME.translator) {
-      translator = document.querySelector(RESUME.translator + '.active') ||
-        document.querySelector(RESUME.translator + '.act');
-    }
-    var episode = RESUME.episode
-      ? document.querySelector(RESUME.episode + '.active')
-      : null;
+    var meta = collectCardMeta();
+    if (!meta) return null;
 
     var subtitle = '';
     try {
-      var tracks = video.textTracks || [];
-      for (var i = 0; i < tracks.length; i++) {
-        if (tracks[i].mode === 'showing') {
-          subtitle = (tracks[i].language || '') + '|' + (tracks[i].label || '');
-          break;
-        }
-      }
-    } catch (e) {
-      /* ignore */
-    }
-
-    var titleEl = document.querySelector('.b-post__title');
-    var title = titleEl ? (titleEl.innerText || '').trim() : (document.title || '');
+      var activeSub = activeSubtitleTrackInfo();
+      if (activeSub) subtitle = (activeSub.language || '') + '|' + (activeSub.label || '');
+    } catch (e) { /* ignore */ }
 
     return {
       url: location.href,
-      title: title.slice(0, 120),
-      content_id: post ? (post.getAttribute('data-post_id') || '') : '',
-      kind: location.pathname.split('/')[1] || '',
-      season: episode && RESUME.seasonAttr
-        ? (episode.getAttribute(RESUME.seasonAttr) || '')
-        : '',
-      episode: episode && RESUME.episodeAttr
-        ? (episode.getAttribute(RESUME.episodeAttr) || '')
-        : '',
-      translator: translator && RESUME.translatorAttr
-        ? (translator.getAttribute(RESUME.translatorAttr) || '')
-        : '',
+      title: meta.title.slice(0, 120),
+      content_id: meta.content_id,
+      kind: meta.kind,
+      season: meta.season,
+      episode: meta.episode,
+      translator: meta.translator,
+      translator_name: meta.translator_name,
+      poster: meta.poster,
+      year: meta.year,
       subtitle: subtitle,
       time: Math.floor(video.currentTime || 0),
       duration: Math.floor(video.duration || 0),
@@ -2118,6 +3403,7 @@
     var data = collectProgress();
     if (!data) return;
     if (!force && data.time < 1) return;
+    if (data.time <= 0) return;
 
     lastProgressSent = now;
     data.type = 'progress';
@@ -2126,7 +3412,7 @@
 
   function findEpisodeItem(entry) {
     var selector = RESUME.episode;
-    if (!selector || !entry.season || !entry.episode) return null;
+    if (!selector || !entry || !entry.season || !entry.episode) return null;
     var seasonAttr = RESUME.seasonAttr || 'data-season_id';
     var episodeAttr = RESUME.episodeAttr || 'data-episode_id';
     var items = document.querySelectorAll(selector);
@@ -2139,18 +3425,22 @@
     return null;
   }
 
+  function findTranslatorItem(id, expectedLabel) {
+    if (!RESUME.translator || !id) return null;
+    return findTranslatorVariant(id, expectedLabel);
+  }
+
   function applySubtitle(entry, video) {
     if (!entry || !entry.subtitle) return;
     var parts = String(entry.subtitle).split('|');
     var language = parts[0] || '';
     var label = parts[1] || '';
     if (!language && !label) return;
-
+    var generation = resumeGeneration;
     var attempts = 0;
     function tryTrack() {
-      var current = video && video.textTracks && video.textTracks.length
-        ? video
-        : findVideo();
+      if (generation !== resumeGeneration) return;
+      var current = video && video.textTracks && video.textTracks.length ? video : findVideo();
       var tracks = (current && current.textTracks) || [];
       for (var i = 0; i < tracks.length; i++) {
         var track = tracks[i];
@@ -2159,128 +3449,711 @@
           return;
         }
       }
+      // PlayerJS DOM-дорожки: ищем точное совпадение языка/подписи в текущем списке.
+      var pjs = subtitleTracksSync();
+      var wantedLabel = label || '';
+      var wantedLang = normalizeLanguageCode(language);
+      if (pjs.pjsSupported) {
+        var found = null;
+        for (var p = 0; p < pjs.pjs.length; p++) {
+          var tr = pjs.pjs[p];
+          if (wantedLabel && normKey(tr.label) === normKey(wantedLabel)) { found = tr; break; }
+          if (!wantedLabel && wantedLang && tr.language === wantedLang) { found = tr; break; }
+        }
+        if (found) {
+          setSubtitleChoice({ mode: 'track', source: 'playerjs', id: found.id, label: found.label }, 'resume-sub-' + Date.now(), false);
+          return;
+        }
+      }
       if (++attempts <= 3) window.setTimeout(tryTrack, 600);
     }
     tryTrack();
   }
 
+  function clearResumeTimers() {
+    for (var i = 0; i < resumeTimers.length; i++) {
+      try { window.clearTimeout(resumeTimers[i]); } catch (e) { /* ignore */ }
+    }
+    resumeTimers = [];
+  }
+
+  function scheduleResume(generation, fn, ms) {
+    var id = window.setTimeout(function () {
+      if (generation !== resumeGeneration) return;
+      fn();
+    }, ms);
+    resumeTimers.push(id);
+    return id;
+  }
+
+  function postResumeStatus(ok, reason, extra) {
+    var payload = {
+      type: 'resumeStatus',
+      ok: !!ok,
+      reason: reason || '',
+      url: location.href
+    };
+    if (extra) {
+      for (var k in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, k)) payload[k] = extra[k];
+      }
+    }
+    postHostMessage(payload);
+  }
+
+  function cancelResumeInternal() {
+    resumeGeneration++;
+    clearResumeTimers();
+    resumeInProgress = false;
+    resumeEntry = null;
+  }
+
+  function samePathAsEntry(entryUrl) {
+    try {
+      var u = new URL(entryUrl, location.href);
+      var a = (location.pathname || '/').replace(/\/+$/, '') || '/';
+      var b = (u.pathname || '/').replace(/\/+$/, '') || '/';
+      return a === b;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function waitForResume(generation, finder, timeoutMs, onFound, onMissing) {
+    var started = Date.now();
+    function attempt() {
+      if (generation !== resumeGeneration) return;
+      var found = finder();
+      if (found) { onFound(found); return; }
+      if (Date.now() - started >= timeoutMs) { onMissing(); return; }
+      scheduleResume(generation, attempt, 250);
+    }
+    attempt();
+  }
+
   function tvResume(entry, rewindSeconds) {
     if (!entry || !entry.url) return false;
     if (!TITLE_PAGE.test(location.pathname)) return false;
+    if (!samePathAsEntry(entry.url)) return false;
 
+    cancelPlayerActions('resume');
+    cancelResumeInternal();
+    resumeStabilizeCancelled = false;
+    var generation = resumeGeneration;
     resumeEntry = entry;
     resumeInProgress = true;
-    var startedAt = Date.now();
     var target = Math.max(0, (Number(entry.time) || 0) - (Number(rewindSeconds) || 0));
-    var step = 0;
+    var finished = false;
+    var applyAttempts = 0;
+
+    function fail(reason) {
+      if (generation !== resumeGeneration || finished) return;
+      finished = true;
+      resumeInProgress = false;
+      clearResumeTimers();
+      postResumeStatus(false, reason || 'failed');
+      resumeEntry = null;
+    }
 
     function applyTime(video) {
-      try {
-        video.currentTime = target;
-        playerApi('seek', target);
-        playPlayer();
-      } catch (e) {
-        /* ignore */
-      }
+      try { video.currentTime = target; } catch (e) { /* ignore */ }
+      try { playerApi('seek', target); } catch (e) { /* ignore */ }
+      try { playPlayer(); } catch (e) { /* ignore */ }
     }
 
-    function finish() {
+    function afterApplied(video) {
+      if (generation !== resumeGeneration || finished) return;
+      applySubtitle(entry, video);
+      finished = true;
       resumeInProgress = false;
-      lastProgressSent = 0;
-      sendProgress(true);
-    }
-
-    // Сайт может перезагрузить поток и сбросить позицию после старта.
-    // Держим target ~10 секунд, пока позиция не стабилизируется.
-    function startStabilization() {
+      postResumeStatus(true, 'applied', {
+        position: Math.floor(video.currentTime || 0),
+        target: target
+      });
+      // Сайт может перезагрузить поток и сбросить позицию: удерживаем цель ~10 с.
       var until = Date.now() + 10000;
-      var stable = 0;
-
       function stabilize() {
+        if (generation !== resumeGeneration) return;
+        if (resumeStabilizeCancelled) {
+          clearResumeTimers();
+          lastProgressSent = 0;
+          resumeEntry = null;
+          return;
+        }
         var current = findVideo();
         if (current) {
-          if (Math.abs(current.currentTime - target) > 8) {
-            applyTime(current);
-            stable = 0;
-          } else {
-            stable++;
-            if (current.paused && stable >= 2) playPlayer();
-          }
+          if (Math.abs((current.currentTime || 0) - target) > 8) applyTime(current);
+          else if (current.paused) { try { playPlayer(); } catch (e) { /* ignore */ } }
         }
-
-        if (Date.now() < until) {
-          window.setTimeout(stabilize, 700);
-        } else {
-          finish();
+        if (Date.now() < until) scheduleResume(generation, stabilize, 700);
+        else {
+          clearResumeTimers();
+          lastProgressSent = 0;
+          resumeEntry = null;
+          // sendProgress сам откажется сохранять нулевую позицию.
+          sendProgress(true);
         }
       }
-
       stabilize();
     }
 
-    function tick() {
-      if (!resumeInProgress) return;
-      if (Date.now() - startedAt > 20000) {
-        finish();
-        return;
-      }
-
-      if (step === 0) {
-        var translator = null;
-        if (RESUME.translator && entry.translator) {
-          translator = document.querySelector(
-            RESUME.translator + '[' + (RESUME.translatorAttr || 'data-translator_id') +
-            '="' + entry.translator + '"]'
-          );
-        }
-        if (translator && !translator.classList.contains('active') &&
-            !translator.classList.contains('act')) {
-          try { clickAjaxItem(translator); } catch (e) { /* ignore */ }
-          step = 1;
-          window.setTimeout(tick, 1400);
-          return;
-        }
-        step = 1;
-        tick();
-        return;
-      }
-
-      if (step === 1) {
-        var episode = findEpisodeItem(entry);
-        if (episode && !episode.classList.contains('active')) {
-          try { clickAjaxItem(episode); } catch (e) { /* ignore */ }
-          step = 2;
-          window.setTimeout(tick, 1600);
-          return;
-        }
-        step = 2;
-        tick();
-        return;
-      }
-
-      if (step === 2) {
-        var video = findVideo();
-        if (video && video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) {
+    function waitVideoAndApply() {
+      if (generation !== resumeGeneration) return;
+      waitForResume(
+        generation,
+        function () {
+          var v = findVideo();
+          if (v && v.readyState >= 1 && isFinite(v.duration) && v.duration > 0) return v;
+          return null;
+        },
+        20000,
+        function (video) {
           applyTime(video);
-          step = 3;
-          window.setTimeout(tick, 700);
-          return;
-        }
-        window.setTimeout(tick, 300);
-        return;
-      }
-
-      var current = findVideo();
-      if (current && Math.abs(current.currentTime - target) > 5 && !current.seeking) {
-        applyTime(current);
-      }
-      applySubtitle(entry, current);
-      startStabilization();
+          scheduleResume(generation, function checkSeek() {
+            if (generation !== resumeGeneration || finished) return;
+            var cur = findVideo();
+            if (!cur) { fail('video_lost'); return; }
+            var diff = Math.abs((cur.currentTime || 0) - target);
+            if (diff > 5 && applyAttempts < 2 && !cur.seeking) {
+              applyAttempts++;
+              applyTime(cur);
+              scheduleResume(generation, checkSeek, 800);
+              return;
+            }
+            if (diff > 5 && applyAttempts < 4 && !cur.seeking) {
+              applyAttempts++;
+              applyTime(cur);
+              scheduleResume(generation, checkSeek, 800);
+              return;
+            }
+            afterApplied(cur);
+          }, 800);
+        },
+        function () { fail('timeout'); }
+      );
     }
 
-    tick();
+    function proceedEpisode() {
+      if (generation !== resumeGeneration) return;
+      if (!entry.season || !entry.episode) { waitVideoAndApply(); return; }
+      waitForResume(
+        generation,
+        function () { return findEpisodeItem(entry); },
+        7000,
+        function (episode) {
+          if (isActiveItem(episode)) { waitVideoAndApply(); return; }
+          try { clickAjaxItem(episode); } catch (e) { /* ignore */ }
+          waitForResume(
+            generation,
+            function () {
+              var cur = findEpisodeItem(entry);
+              return cur && isActiveItem(cur) ? cur : null;
+            },
+            9000,
+            function () { waitVideoAndApply(); },
+            function () { fail('episode_failed'); }
+          );
+        },
+        function () { fail('missing_episode'); }
+      );
+    }
+
+    function proceedTranslator() {
+      if (generation !== resumeGeneration) return;
+      if (!entry.translator) { proceedEpisode(); return; }
+      var tId = String(entry.translator);
+      var tLabel = entry.translator_name || entry.translatorName || '';
+      waitForResume(
+        generation,
+        function () { return findTranslatorItem(tId, tLabel); },
+        7000,
+        function (translator) {
+          var targetKey = translatorLabelKey(translator);
+          if (isTranslatorVariantActive(tId, targetKey)) {
+            proceedEpisode();
+            return;
+          }
+          try { clickAjaxItem(translator); } catch (e) { /* ignore */ }
+          waitForResume(
+            generation,
+            function () {
+              return isTranslatorVariantActive(tId, targetKey) ? translator : null;
+            },
+            9000,
+            function () { proceedEpisode(); },
+            function () { fail('translator_failed'); }
+          );
+        },
+        function () { fail('missing_translator'); }
+      );
+    }
+
+    var globalTimer = window.setTimeout(function () {
+      if (generation === resumeGeneration && !finished) fail('timeout');
+    }, 25000);
+    resumeTimers.push(globalTimer);
+    proceedTranslator();
     return true;
   }
+
+  function startOver() {
+    cancelPlayerActions('start_over');
+    cancelResumeStabilization();
+    cancelResumeInternal();
+    resumeInProgress = false;
+    lastProgressSent = 0;
+    sleepStopPending = false;
+    mainEndedSignature = '';
+    postHostMessage({ type: 'userPlay', url: location.href });
+    var generation = resumeGeneration;
+    var started = Date.now();
+    function apply() {
+      if (generation !== resumeGeneration) return;
+      var video = findVideo();
+      if (video && video.readyState >= 1) {
+        try { video.currentTime = 0; } catch (e) { /* ignore */ }
+        try { playerApi('seek', 0); } catch (e) { /* ignore */ }
+        try { playPlayer(); } catch (e) { /* ignore */ }
+        return;
+      }
+      if (Date.now() - started >= 15000) return;
+      scheduleResume(generation, apply, 300);
+    }
+    apply();
+  }
+
+  /* ---------- Таймер сна (FR-18) и автопереход серий (FR-19) ---------- */
+
+  function cancelSiteNextOverlay() {
+    try {
+      if (window.sof && window.sof.tv && typeof window.sof.tv.cancelNextEpisode === 'function') {
+        window.sof.tv.cancelNextEpisode();
+      }
+    } catch (e) { /* ignore */ }
+    var ids = ['play-next-episode', 'play-next-episode-loader', 'player-ne-fix-styles'];
+    for (var i = 0; i < ids.length; i++) {
+      var el = document.getElementById(ids[i]);
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    }
+  }
+
+  function blockSiteAutoNext() {
+    try {
+      if (window.sof && window.sof.tv) {
+        if (!window.sof.tv.__tvOriginalPlayNextEpisode) {
+          window.sof.tv.__tvOriginalPlayNextEpisode = window.sof.tv.playNextEpisode;
+        }
+        window.sof.tv.playNextEpisode = function () {
+          cancelSiteNextOverlay();
+          return false;
+        };
+        window.__tvSiteAutoNextBlocked = true;
+      }
+    } catch (e) { /* ignore */ }
+    if (!siteNextObserver && document.body) {
+      try {
+        siteNextObserver = new MutationObserver(function () {
+          if (document.getElementById('play-next-episode') ||
+              document.getElementById('play-next-episode-loader') ||
+              document.getElementById('player-ne-fix-styles')) {
+            cancelSiteNextOverlay();
+          }
+        });
+        siteNextObserver.observe(document.body, { childList: true, subtree: true });
+      } catch (e) {
+        siteNextObserver = null;
+      }
+    }
+    cancelSiteNextOverlay();
+  }
+
+  function sleepStop() {
+    cancelPlayerActions('sleep_stop');
+    cancelResumeStabilization();
+    cancelResumeInternal();
+    pendingSeek = null;
+    cancelEpisodeTransition('sleep_stop');
+    cancelSiteNextOverlay();
+    sleepStopPending = true;
+    sleepStopAt = Date.now();
+    var video = mainVideoElement() || findVideo();
+    if (video) {
+      try { if (!video.paused) pausePlayer(); } catch (e) { /* ignore */ }
+      try { video.pause(); } catch (e) { /* ignore */ }
+    }
+    showOsd('Таймер сна: пауза');
+    return video ? '1' : '0';
+  }
+
+  function clearSleepStop() {
+    sleepStopPending = false;
+    sleepStopAt = 0;
+  }
+
+  function enforceSleepStop(event) {
+    var video = event && event.target;
+    if (!isMainVideoTarget(video)) return;
+    if (!sleepStopPending) return;
+    if (event.type === 'play' && Date.now() - lastUserGestureAt < 1800) {
+      sleepStopPending = false;
+      return;
+    }
+    if (!video.paused) {
+      try { pausePlayer(); } catch (e) { /* ignore */ }
+      try { video.pause(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function episodeRefFromItem(el) {
+    if (!el || !el.getAttribute) return null;
+    var seasonAttr = RESUME.seasonAttr || 'data-season_id';
+    var episodeAttr = RESUME.episodeAttr || 'data-episode_id';
+    var season = String(el.getAttribute(seasonAttr) || '').trim();
+    var episode = String(el.getAttribute(episodeAttr) || '').trim();
+    if (!season || !episode) return null;
+    return {
+      season: season,
+      episode: episode,
+      label: normText(el.innerText || el.textContent).slice(0, 80),
+      disabled: !!(el.classList && el.classList.contains('disabled'))
+    };
+  }
+
+  function allEpisodeItemsInOrder() {
+    if (!RESUME.episode) return [];
+    var nodes = [];
+    try { nodes = document.querySelectorAll(RESUME.episode); } catch (e) { nodes = []; }
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (episodeRefFromItem(nodes[i])) out.push(nodes[i]);
+    }
+    return out;
+  }
+
+  function currentEpisodeInfo() {
+    var el = activeEpisodeItem();
+    var ref = episodeRefFromItem(el);
+    if (!ref) return null;
+    var tr = activeTranslatorItem();
+    var tattr = translatorAttrName();
+    return {
+      season: ref.season,
+      episode: ref.episode,
+      label: ref.label,
+      translator: tr ? (tr.getAttribute(tattr) || '') : '',
+      translatorName: translatorNameOf(tr)
+    };
+  }
+
+  function currentEpisodeIndex(items) {
+    var active = activeEpisodeItem();
+    var ar = episodeRefFromItem(active);
+    if (!ar) return -1;
+    for (var i = 0; i < items.length; i++) {
+      var r = episodeRefFromItem(items[i]);
+      if (r && r.season === ar.season && r.episode === ar.episode) return i;
+    }
+    return -1;
+  }
+
+  function isFirstEpisodeOfSeason(items, index) {
+    var ref = episodeRefFromItem(items[index]);
+    if (!ref) return false;
+    for (var i = 0; i < index; i++) {
+      var r = episodeRefFromItem(items[i]);
+      if (r && r.season === ref.season) return false;
+    }
+    return true;
+  }
+
+  function isLastEpisodeOfSeason(items, index) {
+    var ref = episodeRefFromItem(items[index]);
+    if (!ref) return false;
+    for (var i = index + 1; i < items.length; i++) {
+      var r = episodeRefFromItem(items[i]);
+      if (r && r.season === ref.season) return false;
+    }
+    return true;
+  }
+
+  function nextEpisodeInfo() {
+    var items = allEpisodeItemsInOrder();
+    var idx = currentEpisodeIndex(items);
+    if (idx < 0 || idx + 1 >= items.length) return null;
+    var cur = episodeRefFromItem(items[idx]);
+    var next = episodeRefFromItem(items[idx + 1]);
+    if (!cur || !next || next.disabled) return null;
+    if (next.season === cur.season) {
+      if (next.episode === cur.episode) return null;
+      return { season: next.season, episode: next.episode, label: next.label, kind: 'episode' };
+    }
+    if (!isLastEpisodeOfSeason(items, idx) || !isFirstEpisodeOfSeason(items, idx + 1)) return null;
+    return { season: next.season, episode: next.episode, label: next.label, kind: 'season' };
+  }
+
+  function prevEpisodeInfo() {
+    var items = allEpisodeItemsInOrder();
+    var idx = currentEpisodeIndex(items);
+    if (idx <= 0) return null;
+    var cur = episodeRefFromItem(items[idx]);
+    var prev = episodeRefFromItem(items[idx - 1]);
+    if (!cur || !prev || prev.disabled) return null;
+    if (prev.season === cur.season) {
+      if (prev.episode === cur.episode) return null;
+      return { season: prev.season, episode: prev.episode, label: prev.label, kind: 'episode' };
+    }
+    if (!isFirstEpisodeOfSeason(items, idx) || !isLastEpisodeOfSeason(items, idx - 1)) return null;
+    return { season: prev.season, episode: prev.episode, label: prev.label, kind: 'season' };
+  }
+
+  function findEpisodeElement(season, episode) {
+    var items = allEpisodeItemsInOrder();
+    for (var i = 0; i < items.length; i++) {
+      var r = episodeRefFromItem(items[i]);
+      if (r && r.season === String(season) && r.episode === String(episode)) return items[i];
+    }
+    return null;
+  }
+
+  function postEpisodeTransitionResult(requestId, ok, reason, st, extra) {
+    var payload = {
+      type: 'episodeTransition',
+      ok: !!ok,
+      reason: reason || '',
+      requestId: requestId || '',
+      mode: st ? st.mode : '',
+      url: location.href
+    };
+    if (st) {
+      payload.from = st.from;
+      payload.target = st.target;
+    }
+    if (extra) {
+      for (var k in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, k)) payload[k] = extra[k];
+      }
+    }
+    postHostMessage(payload);
+  }
+
+  function finishEpisodeTransition(ok, reason, extra) {
+    var st = episodeTransition;
+    if (!st.active) return;
+    episodeTransition = {
+      active: false, requestId: '', startedAt: 0, cancelReason: '',
+      target: null, from: null, mode: '', autoplay: true, confirmedAt: 0
+    };
+    if (!ok && reason !== 'sleep_stop') {
+      var msg = 'Не удалось перейти к следующей серии';
+      if (reason === 'translator_changed' || reason === 'translator_unavailable') {
+        msg = 'Перевод недоступен для следующей серии';
+      } else if (reason === 'no_target' || reason === 'no_episode' || reason === 'stale') {
+        msg = 'Соседняя серия не найдена';
+      } else if (reason === 'busy') {
+        msg = 'Переход уже выполняется';
+      } else if (reason === 'cancelled') {
+        msg = 'Переход отменён';
+      }
+      showOsd(msg);
+    }
+    postEpisodeTransitionResult(st.requestId, ok, reason, st, extra);
+  }
+
+  function cancelEpisodeTransition(reason) {
+    if (episodeTransition.active) {
+      episodeTransition.cancelReason = reason || 'cancelled';
+    }
+  }
+
+  function pollEpisodeTransition() {
+    var st = episodeTransition;
+    if (!st.active) return;
+    if (st.cancelReason) {
+      finishEpisodeTransition(false, st.cancelReason);
+      return;
+    }
+    if (sleepStopPending) {
+      finishEpisodeTransition(false, 'sleep_stop');
+      return;
+    }
+    if (Date.now() - st.startedAt > 12000) {
+      finishEpisodeTransition(false, 'timeout');
+      return;
+    }
+    var active = activeEpisodeItem();
+    var ar = episodeRefFromItem(active);
+    var tr = activeTranslatorItem();
+    var tid = tr ? (tr.getAttribute(translatorAttrName()) || '') : '';
+    var targetActive = !!(ar && active && isActiveItem(active) &&
+      ar.season === String(st.target.season) && ar.episode === String(st.target.episode));
+    if (targetActive) {
+      if (st.from.translator && String(tid) !== String(st.from.translator)) {
+        finishEpisodeTransition(false, 'translator_changed');
+        return;
+      }
+      if (active.classList && active.classList.contains('disabled')) {
+        window.setTimeout(pollEpisodeTransition, 180);
+        return;
+      }
+      pendingSeek = null;
+      sendCardMeta(true);
+      scheduleCardMeta();
+      var video = mainVideoElement() || findVideo();
+      if (st.autoplay) {
+        if (!st.confirmedAt) {
+          st.confirmedAt = Date.now();
+          if (video) {
+            try {
+              if (video.paused) {
+                var p = video.play();
+                if (p && p.catch) p.catch(function () {});
+              }
+            } catch (e) { /* ignore */ }
+            try { playPlayer(); } catch (e2) { /* ignore */ }
+          }
+          window.setTimeout(pollEpisodeTransition, 350);
+          return;
+        }
+        if (video && video.paused && Date.now() - st.confirmedAt < 2500) {
+          try { playPlayer(); } catch (e) { /* ignore */ }
+          window.setTimeout(pollEpisodeTransition, 350);
+          return;
+        }
+      }
+      finishEpisodeTransition(true, 'switched', {
+        to: currentEpisodeInfo(),
+        translatorPreserved: !st.from.translator || String(tid) === String(st.from.translator),
+        playing: !!(video && !video.paused)
+      });
+      return;
+    }
+    window.setTimeout(pollEpisodeTransition, 180);
+  }
+
+  function requestEpisodeTransition(params) {
+    params = params || {};
+    cancelPlayerActions('episode_change');
+    cancelResumeStabilization();
+    var requestId = String(params.requestId || '');
+    var mode = String(params.mode || 'next');
+    if (!TITLE_PAGE.test(location.pathname)) {
+      postEpisodeTransitionResult(requestId, false, 'no_episode', null, null);
+      return true;
+    }
+    if (episodeTransition.active) {
+      postEpisodeTransitionResult(requestId, false, 'busy', null, null);
+      return true;
+    }
+    if (sleepStopPending) {
+      postEpisodeTransitionResult(requestId, false, 'sleep_stop', null, null);
+      return true;
+    }
+    cancelResumeInternal();
+    pendingSeek = null;
+    cancelSiteNextOverlay();
+    var from = currentEpisodeInfo();
+    if (!from) {
+      postEpisodeTransitionResult(requestId, false, 'no_episode', null, null);
+      return true;
+    }
+    var target = null;
+    if (mode === 'next') {
+      target = nextEpisodeInfo();
+    } else if (mode === 'prev') {
+      target = prevEpisodeInfo();
+    } else if (mode === 'auto') {
+      var expected = nextEpisodeInfo();
+      if (expected &&
+          String(expected.season) === String(params.season || '') &&
+          String(expected.episode) === String(params.episode || '')) {
+        target = expected;
+      }
+    }
+    if (!target) {
+      postEpisodeTransitionResult(requestId, false, 'no_target', null, null);
+      return true;
+    }
+    var itemEl = findEpisodeElement(target.season, target.episode);
+    if (!itemEl) {
+      postEpisodeTransitionResult(requestId, false, 'no_episode', null, null);
+      return true;
+    }
+    episodeTransition = {
+      active: true, requestId: requestId, startedAt: Date.now(), cancelReason: '',
+      target: target, from: from, mode: mode, autoplay: params.autoplay !== false,
+      confirmedAt: 0
+    };
+    try {
+      clickAjaxItem(itemEl);
+    } catch (e) {
+      finishEpisodeTransition(false, 'click_failed');
+      return true;
+    }
+    window.setTimeout(pollEpisodeTransition, 180);
+    return true;
+  }
+
+  function mainEndedData(video) {
+    var data = collectProgress();
+    if (!data) return null;
+    data.type = 'mainEnded';
+    data.mainVideo = true;
+    data.ended = !!(video && video.ended);
+    data.current = currentEpisodeInfo();
+    data.next = nextEpisodeInfo();
+    data.prev = prevEpisodeInfo();
+    data.episodic = !!data.current;
+    data.sleepStopped = sleepStopPending;
+    data.transitioning = episodeTransition.active;
+    data.signature = [
+      location.href, data.season, data.episode, data.translator,
+      video ? (video.currentSrc || video.src || '') : ''
+    ].join('|');
+    return data;
+  }
+
+  function handleMainVideoEnded(event) {
+    var video = event && event.target;
+    if (!isMainVideoTarget(video)) return;
+    if (!video.ended) return;
+    if (episodeTransition.active) return;
+    cancelSiteNextOverlay();
+    window.setTimeout(cancelSiteNextOverlay, 200);
+    window.setTimeout(cancelSiteNextOverlay, 900);
+    window.setTimeout(cancelSiteNextOverlay, 2500);
+    var data = mainEndedData(video);
+    if (!data) return;
+    var signature = data.signature || '';
+    if (signature && signature === mainEndedSignature && Date.now() - mainEndedAt < 60000) return;
+    mainEndedSignature = signature;
+    mainEndedAt = Date.now();
+    postHostMessage(data);
+  }
+
+  function markUserGesture() {
+    lastUserGestureAt = Date.now();
+  }
+  document.addEventListener('touchstart', markUserGesture, true);
+  document.addEventListener('click', markUserGesture, true);
+  document.addEventListener('keydown', markUserGesture, true);
+  document.addEventListener('play', function (event) {
+    var target = event.target;
+    if (!target || String(target.tagName || '').toLowerCase() !== 'video') return;
+    if (Date.now() - lastUserGestureAt < 1800) {
+      postHostMessage({ type: 'userPlay', url: location.href });
+    }
+  }, true);
+  document.addEventListener('play', enforceSleepStop, true);
+  document.addEventListener('playing', enforceSleepStop, true);
+  document.addEventListener('loadedmetadata', enforceSleepStop, true);
+  document.addEventListener('canplay', enforceSleepStop, true);
+  document.addEventListener('play', function (event) {
+    var target = event.target;
+    if (isMainVideoTarget(target) && !target.ended) {
+      mainEndedSignature = '';
+    }
+  }, true);
+  document.addEventListener('ended', handleMainVideoEnded, true);
 
   function enhanceTitleControls() {
     if (!TITLE_PAGE.test(location.pathname)) return;
@@ -2526,6 +4399,27 @@
     ensureTouchStyle();
   }
 
+  function subtitleColors(mode) {
+    var m = String(mode || 'site').toLowerCase();
+    if (m === 'dark') return { bg: 'rgba(0, 0, 0, 0.9)', fg: '#ffffff', shadow: 'none' };
+    if (m === 'light') return { bg: 'rgba(255, 255, 255, 0.92)', fg: '#111111', shadow: 'none' };
+    if (m === 'none') return { bg: 'transparent', fg: '#ffffff', shadow: '0 0 4px rgba(0, 0, 0, 0.95)' };
+    return { bg: 'rgba(0, 0, 0, 0.7)', fg: '#ffffff', shadow: 'none' };
+  }
+
+  function subtitleLayerBasePx() {
+    var layer = document.getElementById('pjs_cdnplayer_subtitle');
+    if (layer) {
+      var inline = String(layer.style.fontSize || '').trim();
+      var m = inline.match(/^([0-9.]+)px$/i);
+      if (m) {
+        var v = parseFloat(m[1]);
+        if (v > 0) return v;
+      }
+    }
+    return 14;
+  }
+
   function ensureCueStyle() {
     var style = document.getElementById('__tv_cue_style');
     if (!style) {
@@ -2533,13 +4427,244 @@
       style.id = '__tv_cue_style';
       (document.head || document.documentElement).appendChild(style);
     }
-    style.textContent = 'video::cue{font-size:' + cueScale + '%!important;}';
+    var scale = (typeof cueScale === 'number' && cueScale > 0) ? cueScale : 100;
+    var base = subtitleLayerBasePx();
+    var layerPx = Math.round(base * scale) / 100;
+    var colors = subtitleColors(subtitleBackground);
+    var key = [scale, subtitleBackground, base, colors.bg, colors.fg, colors.shadow].join('|');
+    if (key === subtitleStyleKey && style.textContent) return;
+    subtitleStyleKey = key;
+    style.textContent =
+      'video::cue{font-size:' + scale + '%!important;background-color:' + colors.bg +
+        '!important;color:' + colors.fg + '!important;text-shadow:' + colors.shadow + '!important;}' +
+      '#pjs_cdnplayer_subtitle{font-size:' + layerPx + 'px!important;}' +
+      '#pjs_cdnplayer_subtitle span,#pjs_cdnplayer_subtitle font,#pjs_cdnplayer_subtitle div{' +
+        'font-size:inherit!important;background-color:' + colors.bg +
+        '!important;color:' + colors.fg + '!important;text-shadow:' + colors.shadow + '!important;}' +
+      '#pjs_cdnplayer_subtitle[data-tv-sub-off="1"]{display:none!important;}';
+  }
+
+  /* ---------- Плотность каталога (FR-16) ---------- */
+
+  function isCatalogDensityPage() {
+    var path = location.pathname || '/';
+    if (path === '/') return true;
+    if (/^\/(films|series|cartoons|animation|documentaries)\/(?:.*\/)?\d+-[^/]+\.html$/.test(path)) return false;
+    return /^\/(films|series|cartoons|animation|documentaries)(\/.*)?$/.test(path);
+  }
+
+  function densityContainer() {
+    return document.querySelector('.b-content__inline_items');
+  }
+
+  function densityCards() {
+    return document.querySelectorAll('.b-content__inline_items > .b-content__inline_item');
+  }
+
+  var densityState = {
+    requested: 0,
+    effective: 0,
+    diagKey: '',
+    observer: null,
+    timer: 0
+  };
+
+  function postDensityDiagnostic(reason) {
+    var key = (location.pathname || '/') + '|' + reason;
+    if (densityState.diagKey === key) return;
+    densityState.diagKey = key;
+    postHostMessage({
+      type: 'diagnostic',
+      kind: 'density',
+      reason: reason,
+      path: location.pathname || '/'
+    });
+  }
+
+  function densityCss(columns) {
+    return 'html.tv-density-on .b-content__inline_items{display:grid!important;'
+      + 'grid-template-columns:repeat(' + columns + ',minmax(0,1fr))!important;'
+      + 'gap:18px 14px!important;width:calc(100vw - 40px)!important;'
+      + 'max-width:calc(100vw - 40px)!important;margin-left:auto!important;margin-right:auto!important;'
+      + 'box-sizing:border-box!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item{display:block!important;'
+      + 'float:none!important;width:auto!important;min-width:0!important;max-width:none!important;'
+      + 'margin:0!important;padding:0!important;box-sizing:border-box!important;height:auto!important;min-height:0!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item-cover{width:100%!important;max-width:100%!important;height:auto!important;position:relative!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item-cover > a{display:block!important;width:100%!important;height:auto!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item-cover img{width:100%!important;max-width:100%!important;height:auto!important;display:block!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item-link{width:100%!important;max-width:100%!important;'
+      + 'overflow-wrap:anywhere!important;word-break:break-word!important;box-sizing:border-box!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item-link a{white-space:normal!important;'
+      + 'overflow-wrap:anywhere!important;word-break:break-word!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-content__inline_item-link div{white-space:normal!important;'
+      + 'line-height:1.25!important;font-size:12px!important;overflow-wrap:anywhere!important;}'
+      + 'html.tv-density-on .b-content__inline_items > .b-navigation{grid-column:1 / -1!important;width:100%!important;margin-top:6px!important;}';
+  }
+
+  function densityAnchorElement() {
+    var active = document.activeElement;
+    if (active && active.closest) {
+      var activeCard = active.closest('.b-content__inline_items > .b-content__inline_item');
+      if (activeCard) return activeCard;
+    }
+    var cards = densityCards();
+    for (var i = 0; i < cards.length; i++) {
+      var r = cards[i].getBoundingClientRect();
+      if (r.bottom > 0 && r.top < window.innerHeight) return cards[i];
+    }
+    return cards.length ? cards[0] : null;
+  }
+
+  function captureDensityAnchor() {
+    var el = densityAnchorElement();
+    if (!el) return null;
+    var rect = el.getBoundingClientRect();
+    return {
+      el: el,
+      offsetTop: rect.top,
+      active: document.activeElement,
+      scrollY: window.scrollY || 0
+    };
+  }
+
+  function restoreDensityAnchor(anchor) {
+    if (!anchor || !anchor.el) return;
+    if (!anchor.el.isConnected) {
+      if (anchor.scrollY) {
+        try { window.scrollTo(0, anchor.scrollY); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+    var apply = function () {
+      if (!anchor.el.isConnected) return;
+      var rect = anchor.el.getBoundingClientRect();
+      var delta = rect.top - anchor.offsetTop;
+      if (Math.abs(delta) > 1) {
+        try { window.scrollBy(0, delta); } catch (e) { /* ignore */ }
+      }
+      if (anchor.active && anchor.active.isConnected && !CONFIG.cursorControl &&
+          document.activeElement !== anchor.active && typeof anchor.active.focus === 'function') {
+        try { anchor.active.focus({ preventScroll: true }); }
+        catch (e) { try { anchor.active.focus(); } catch (e2) { /* ignore */ } }
+      }
+    };
+    apply();
+    if (window.requestAnimationFrame) window.requestAnimationFrame(apply);
+    window.setTimeout(apply, 80);
+  }
+
+  function ensureDensityObserver(enabled) {
+    if (enabled && !densityState.observer && document.body) {
+      try {
+        densityState.observer = new MutationObserver(function () {
+          if (densityState.timer) window.clearTimeout(densityState.timer);
+          densityState.timer = window.setTimeout(validateDensity, 180);
+        });
+        densityState.observer.observe(document.body, { childList: true, subtree: true });
+      } catch (e) {
+        densityState.observer = null;
+      }
+    } else if (!enabled && densityState.observer) {
+      try { densityState.observer.disconnect(); } catch (e) { /* ignore */ }
+      densityState.observer = null;
+      if (densityState.timer) {
+        window.clearTimeout(densityState.timer);
+        densityState.timer = 0;
+      }
+    }
+  }
+
+  function removeDensity() {
+    var style = document.getElementById('__tv_density_style');
+    if (style && style.parentNode) style.parentNode.removeChild(style);
+    document.documentElement.classList.remove('tv-density-on');
+    ensureDensityObserver(false);
+  }
+
+  function validateDensity() {
+    if (densityState.requested <= 0) return;
+    if (!isCatalogDensityPage()) {
+      removeDensity();
+      return;
+    }
+    var container = densityContainer();
+    var cards = densityCards();
+    if (!container || !cards.length) {
+      removeDensity();
+      postDensityDiagnostic('selector_miss');
+      return;
+    }
+    var currentStyle = document.getElementById('__tv_density_style');
+    if (!document.documentElement.classList.contains('tv-density-on') ||
+        !currentStyle || currentStyle.getAttribute('data-cols') !== String(densityState.effective)) {
+      var style = currentStyle;
+      if (!style) {
+        style = document.createElement('style');
+        style.id = '__tv_density_style';
+        (document.head || document.documentElement).appendChild(style);
+      }
+      var cols = densityState.effective >= 3 && densityState.effective <= 7
+        ? densityState.effective : 3;
+      style.setAttribute('data-cols', String(cols));
+      style.textContent = densityCss(cols);
+      document.documentElement.classList.add('tv-density-on');
+    }
+    ensureDensityObserver(true);
+  }
+
+  function applyCatalogDensity(requestedColumns, effectiveColumns) {
+    var requested = Math.round(Number(requestedColumns) || 0);
+    requested = (requested === 3 || requested === 4 || requested === 5 ||
+      requested === 6 || requested === 7) ? requested : 0;
+    var effective = Math.round(Number(effectiveColumns) || 0);
+    if (requested === 0 || effective < 3 || effective > 7) effective = requested === 0 ? 0 : requested;
+    densityState.requested = requested;
+    densityState.effective = effective;
+    if (requested === 0) {
+      removeDensity();
+      return false;
+    }
+    if (!isCatalogDensityPage()) {
+      removeDensity();
+      return false;
+    }
+    var container = densityContainer();
+    var cards = densityCards();
+    if (!container || !cards.length) {
+      removeDensity();
+      postDensityDiagnostic('selector_miss');
+      return false;
+    }
+    var existing = document.getElementById('__tv_density_style');
+    if (existing && existing.getAttribute('data-cols') === String(effective) &&
+        document.documentElement.classList.contains('tv-density-on')) {
+      ensureDensityObserver(true);
+      return true;
+    }
+    var anchor = captureDensityAnchor();
+    var style = existing;
+    if (!style) {
+      style = document.createElement('style');
+      style.id = '__tv_density_style';
+      (document.head || document.documentElement).appendChild(style);
+    }
+    style.setAttribute('data-cols', String(effective));
+    style.textContent = densityCss(effective);
+    document.documentElement.classList.add('tv-density-on');
+    densityState.diagKey = '';
+    ensureDensityObserver(true);
+    restoreDensityAnchor(anchor);
+    return true;
   }
 
   function applySettings(next) {
     if (!next) return;
     if (typeof next.subtitleScale === 'number' && next.subtitleScale > 0) {
       cueScale = next.subtitleScale;
+    }
+    if (typeof next.subtitleBackground === 'string' && next.subtitleBackground) {
+      subtitleBackground = next.subtitleBackground;
     }
     if (typeof next.seekStep === 'number' && next.seekStep > 0) {
       CONFIG.seekStep = next.seekStep;
@@ -2553,6 +4678,11 @@
     syncCursorClass();
     updateSearchKeep();
     ensureCueStyle();
+    if (typeof next.catalogColumns === 'number') {
+      var eff = typeof next.catalogColumnsEffective === 'number'
+        ? next.catalogColumnsEffective : next.catalogColumns;
+      applyCatalogDensity(next.catalogColumns, eff);
+    }
   }
 
   /* ---------- Сайт в touch-режиме ---------- */
@@ -2770,7 +4900,12 @@
   document.addEventListener('pause', updateCenterPlay, true);
   document.addEventListener('ended', updateCenterPlay, true);
 
-  document.addEventListener('timeupdate', function () {
+  document.addEventListener('timeupdate', function (event) {
+    var target = event && event.target;
+    if (target && String(target.tagName || '').toLowerCase() === 'video' &&
+        TITLE_PAGE.test(location.pathname) && !isMainVideoTarget(target)) {
+      return;
+    }
     sendProgress(false);
     updateTimeBadge();
   }, true);
@@ -2782,12 +4917,29 @@
   document.addEventListener('canplay', function () {
     window.setTimeout(tryPendingSeek, 300);
   }, true);
-  document.addEventListener('pause', function () { sendProgress(true); }, true);
-  document.addEventListener('ended', function () { sendProgress(true); }, true);
+  document.addEventListener('pause', function (event) {
+    var target = event && event.target;
+    if (target && String(target.tagName || '').toLowerCase() === 'video' &&
+        TITLE_PAGE.test(location.pathname) && !isMainVideoTarget(target)) {
+      return;
+    }
+    sendProgress(true);
+  }, true);
+  document.addEventListener('ended', function (event) {
+    var target = event && event.target;
+    if (target && String(target.tagName || '').toLowerCase() === 'video' &&
+        TITLE_PAGE.test(location.pathname) && !isMainVideoTarget(target)) {
+      return;
+    }
+    sendProgress(true);
+  }, true);
   window.addEventListener('pagehide', function () { sendProgress(true); }, true);
   window.addEventListener('beforeunload', function () { sendProgress(true); });
 
   document.addEventListener('fullscreenchange', function () {
+    subtitleStyleKey = '';
+    ensureCueStyle();
+    window.setTimeout(ensureCueStyle, 250);
     postHostMessage({
       type: 'fullscreenState',
       fullscreen: !!document.fullscreenElement
@@ -2974,10 +5126,10 @@
     var target = event.target;
     if (!target || !target.closest) return;
     var menuType = null;
-    if (target.closest('[data-tv-gear]') || target.closest('[data-tv-gear-hit]')) {
-      menuType = 'playerMenu';
-    } else if (target.closest('[data-tv-cc]') || target.closest('[data-tv-cc-hit]')) {
+    if (target.closest('[data-tv-cc]') || target.closest('[data-tv-cc-hit]')) {
       menuType = 'prepareSubtitles';
+    } else if (target.closest('[data-tv-gear]') || target.closest('[data-tv-gear-hit]')) {
+      menuType = 'playerMenu';
     }
     if (!menuType) return;
     event.preventDefault();
@@ -3069,6 +5221,49 @@
   }, true);
   postEditableFocus();
 
+  /* ---------- Проверка проверочной страницы и пустой выдачи (FR-17) ---------- */
+
+  function classifyPage() {
+    try {
+      var title = document.title || '';
+      var bodyText = document.body ? (document.body.innerText || '').slice(0, 12000) : '';
+      var re = /проверяем, что вы не бот|проверка браузера|проверочная страница|checking your browser|just a moment|ddos-guard|verify you are human|attention required|доступ ограничен/i;
+      var challengeNodes = false;
+      try {
+        challengeNodes = !!document.querySelector(
+          '#anubis_challenge,#anubis_version,script[src*="challenge-platform"],.cf-challenge-running,.cf-browser-verification'
+        );
+      } catch (e) { challengeNodes = false; }
+      var htmlHead = document.documentElement
+        ? String(document.documentElement.innerHTML || '').slice(0, 65536) : '';
+      var htmlChallenge = /anubis_challenge|anubis_version|cf-challenge|challenge-platform/i.test(htmlHead);
+      if (re.test(title) || re.test(bodyText) || challengeNodes || htmlChallenge) {
+        return 'challenge_pending';
+      }
+      var path = location.pathname || '/';
+      var isSearch = /^\/search(?:\/|$)/.test(path);
+      var isTitle = /^\/(films|series|cartoons|animation|documentaries)\/(?:.*\/)?\d+-[^/]+\.html$/.test(path);
+      var isCatalog = !isTitle && /^\/(films|series|cartoons|animation|documentaries)(\/.*)?$/.test(path);
+      if (!isSearch && !isCatalog) return 'ok';
+      var cards = document.querySelectorAll('.b-content__inline_item').length;
+      var contentBox = document.querySelector('.b-content');
+      var content = ((contentBox ? contentBox.innerText : '') || bodyText || '').toLowerCase();
+      var emptyMarker = content.indexOf('не удалось ничего найти') >= 0 ||
+        content.indexOf('ничего не можем найти') >= 0 ||
+        content.indexOf('ничего не найдено') >= 0;
+      if (isSearch) {
+        if (cards > 0) return 'search_results';
+        if (emptyMarker) return 'search_empty';
+        return 'search_loading';
+      }
+      if (cards > 0) return 'catalog_results';
+      if (emptyMarker) return 'catalog_empty';
+      return 'catalog_loading';
+    } catch (e) {
+      return 'ok';
+    }
+  }
+
   window.__tvNav = nav;
   window.__tvActivate = activate;
   window.__tvMedia = media;
@@ -3079,6 +5274,12 @@
   window.__tvSendProgress = sendProgress;
   window.__tvPlayerInfo = playerInfo;
   window.__tvSetTranslator = setTranslator;
+  window.__tvSetTranslatorById = setTranslatorById;
+  window.__tvSetQualityByIndex = setQualityByIndex;
+  window.__tvSetSubtitleChoice = setSubtitleChoice;
+  window.__tvCollectSubtitles = collectSubtitleTracksAsync;
+  window.__tvCancelPlayerActions = cancelPlayerActions;
+  window.__tvTakeDialogPlayback = takeDialogPlayback;
   window.__tvCursorHover = cursorHover;
   window.__tvSetFullscreenUiHidden = setFullscreenUiHidden;
   window.__tvFullscreenWake = fullscreenWake;
@@ -3090,11 +5291,42 @@
   window.__tvPrepareSubtitles = prepareSubtitles;
   window.__tvPauseForDialog = pauseForDialog;
   window.__tvResumeAfterDialog = resumeAfterDialog;
+  window.__tvSendCardMeta = sendCardMeta;
+  window.__tvCancelResume = cancelResumeInternal;
+  window.__tvStartOver = startOver;
+  window.__tvClassifyPage = classifyPage;
+  window.__tvRestoreSearchHints = restoreSearchHints;
+  window.__tvRestoreSearchState = restoreSearchState;
+  window.__tvApplyCatalogDensity = applyCatalogDensity;
+  window.__tvSleepStop = sleepStop;
+  window.__tvClearSleepStop = clearSleepStop;
+  window.__tvRequestEpisodeTransition = requestEpisodeTransition;
+  window.__tvCancelSiteNext = cancelSiteNextOverlay;
+  window.__tvPlaybackSnapshot = function () {
+    return {
+      url: location.href,
+      current: currentEpisodeInfo(),
+      nextEpisode: nextEpisodeInfo(),
+      prevEpisode: prevEpisodeInfo(),
+      mainVideo: !!mainVideoElement(),
+      sleepStopPending: sleepStopPending,
+      transitionActive: episodeTransition.active
+    };
+  };
 
   ensureFocusStyle();
   ensureTouchStyle();
   restoreInputMode();
   ensureCueStyle();
+  window.setInterval(function () {
+    var layer = document.getElementById('pjs_cdnplayer_subtitle');
+    if (layer) ensureCueStyle();
+  }, 900);
+  if (typeof CONFIG.catalogColumns === 'number' && CONFIG.catalogColumns > 0) {
+    var initDensity = typeof CONFIG.catalogColumnsEffective === 'number'
+      ? CONFIG.catalogColumnsEffective : CONFIG.catalogColumns;
+    applyCatalogDensity(CONFIG.catalogColumns, initDensity);
+  }
   setupSearchKeep();
   enhancePlayer();
   normalizeLayout();
@@ -3104,7 +5336,9 @@
     focusTitlePlayer();
   }
 
+  blockSiteAutoNext();
   window.setInterval(postPlaybackState, 2000);
   window.setTimeout(postPlaybackState, 1200);
   window.setInterval(keepControlsAwake, 1200);
+  scheduleCardMeta();
 })();

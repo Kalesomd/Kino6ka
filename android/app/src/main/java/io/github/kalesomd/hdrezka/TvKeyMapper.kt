@@ -11,6 +11,7 @@ class TvKeyMapper(
     private val webView: WebView,
     private val settings: SettingsStore,
     private val onShowKeyboard: () -> Unit = {},
+    private val onUserPlay: () -> Unit = {},
 ) {
 
     fun handle(event: KeyEvent): Boolean {
@@ -72,10 +73,12 @@ class TvKeyMapper(
     }
 
     fun togglePlayback() {
+        onUserPlay()
         evaluateMedia("toggle")
     }
 
     fun play() {
+        onUserPlay()
         evaluateMedia("play")
     }
 

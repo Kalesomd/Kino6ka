@@ -65,8 +65,8 @@
     ".b-player > div:not([class]){display:none!important}"
   ],
   "remoteRules": {
-    "url": "https://raw.githubusercontent.com/Kalesomd/Kino6ka/main/android/app/src/main/assets/rules.json",
-    "sha256": "2c3047057d87bdf47e2bc29cd3877b9b53fcd1aec95b729af33c7a577e48a63c"
+    "url": "https://raw.githubusercontent.com/Kalesomd/Kino6ka/main/android/app/src/main/assets/rules-package.json",
+    "sha256": "0882eb013bffc3c320f02e02b6962eb8eb18bdb030ee30e7dc0bc907fe84f420"
   },
   "adBlock": {
     "blockHosts": [
@@ -83,7 +83,8 @@
       "[?&]dmpguid=",
       "/assets/pack/",
       "/js/lib\\.js\\?gfp=",
-      "/j/andt\\.js"
+      "/j/andt\\.js(?:[?#]|$)",
+      "^https?://(?:[a-z0-9-]+\\.)?get2\\.fun/point/\\?method=video_link2(?:&|$)"
     ],
     "hideSelectors": [
       ".b-tophead__subscribe-dropdown",
@@ -107,6 +108,7 @@
       ".b-prem-button",
       ".b-post__support_holder",
       ".b-post__prem_holder",
+      "#b-post__prem_holder",
       "#prem-link-foot",
       "[class*='advert']",
       "[id*='advert']"

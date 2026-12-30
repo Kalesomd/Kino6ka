@@ -18,12 +18,19 @@ class WebBridge(
     private val onFullscreenToggle: () -> Unit,
     private val onFullscreenState: (Boolean) -> Unit,
     private val onProgress: (JSONObject) -> Unit,
+    private val onCardMeta: (JSONObject) -> Unit,
+    private val onResumeStatus: (JSONObject) -> Unit,
+    private val onUserPlay: (JSONObject) -> Unit,
     private val onFocusMenu: () -> Unit,
     private val onPlayerMenu: () -> Unit,
     private val onSeekDialog: () -> Unit,
     private val onSubtitlesMenu: () -> Unit,
     private val onPrepareSubtitles: () -> Unit,
     private val onEditableFocus: (Boolean) -> Unit,
+    private val onDiagnostic: (JSONObject) -> Unit = {},
+    private val onMainEnded: (JSONObject) -> Unit = {},
+    private val onEpisodeTransition: (JSONObject) -> Unit = {},
+    private val onPlayerAction: (JSONObject) -> Unit = {},
 ) {
     private val allowedOrigins = origins
         .map { it.trim().trimEnd('/').lowercase() }
@@ -85,6 +92,12 @@ class WebBridge(
                 webView.post { onFullscreenState(fullscreen) }
             }
             "progress" -> webView.post { onProgress(json) }
+            "mainEnded" -> webView.post { onMainEnded(json) }
+            "episodeTransition" -> webView.post { onEpisodeTransition(json) }
+            "playerAction" -> webView.post { onPlayerAction(json) }
+            "cardMeta" -> webView.post { onCardMeta(json) }
+            "resumeStatus" -> webView.post { onResumeStatus(json) }
+            "userPlay" -> webView.post { onUserPlay(json) }
             "focusMenu" -> webView.post { onFocusMenu() }
             "playerMenu" -> webView.post { onPlayerMenu() }
             "seekDialog" -> webView.post { onSeekDialog() }
@@ -94,6 +107,7 @@ class WebBridge(
                 val value = json.optBoolean("value", false)
                 webView.post { onEditableFocus(value) }
             }
+            "diagnostic" -> webView.post { onDiagnostic(json) }
         }
     }
 

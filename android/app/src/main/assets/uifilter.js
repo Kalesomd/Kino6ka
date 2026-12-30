@@ -207,6 +207,12 @@
 
   var bodyObserver = new MutationObserver(function () { queueEnforce(); });
 
+  function ensureStyle() {
+    if (document.getElementById('__tv_filter_style')) return;
+    styleInstalled = false;
+    installStyle();
+  }
+
   function startObserver() {
     if (!document.body) return;
     observer.observe(document.body, { childList: true, subtree: true });
@@ -215,7 +221,15 @@
     } catch (e) { /* ignore */ }
     enforceBodyPadding();
     // Подстраховка на случай, если мутацию пропустили: дешёвая проверка раз в 800 мс.
-    window.setInterval(enforceBodyPadding, 800);
+    window.setInterval(function () {
+      enforceBodyPadding();
+      // Сайт на touch-шаблоне иногда пересобирает head и удаляет наш style —
+      // возвращаем его, чтобы фильтр и скрытие лишних блоков не пропадали.
+      ensureStyle();
+      if (pageRule && root && !root.classList.contains('tv-filter-on')) {
+        root.classList.add('tv-filter-on');
+      }
+    }, 800);
   }
 
   /* ---------- L4: реклама в плеере ---------- */
