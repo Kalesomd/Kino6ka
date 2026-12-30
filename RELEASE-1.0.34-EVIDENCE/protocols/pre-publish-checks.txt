@@ -1,0 +1,45 @@
+Релиз 1.0.34 — проверки перед публикацией
+========================================
+Git до публикации:
+- ветка release-candidate-1.0.34, HEAD
+  4d4e34ae4e7858b6ba04943db070466777456d69, рабочее дерево чистое
+  (git status --short пуст);
+- история не переписывалась; коммиты 8f1190d → c876794 → 61513f6 → 4d4e34a;
+- локальный тег v1.0.34 отсутствовал; удалённый refs/tags/v1.0.34
+  отсутствовал; `gh release view v1.0.34` — release not found.
+
+Проверка готового APK (файл не пересобирался и не подменялся):
+- путь: /private/tmp/hdrezka-rc-1.0.34/app-release.apk;
+- SHA-256: b37506d55630f9d021433abd10051c44dbbdee6a972e6685ce3dcd27acca3128;
+- размер: 1 982 208 Б;
+- app-release.apk.sha256 (82 Б): b37506d55630f9d021433abd10051c44dbbdee6a972e6685ce3dcd27acca3128  app-release.apk;
+  shasum -a 256 -c app-release.apk.sha256 — OK;
+- aapt dump badging: package io.github.kalesomd.hdrezka, versionCode 10034,
+  versionName 1.0.34, minSdk 24, targetSdk 36;
+- apksigner verify --verbose --print-certs: Verifies, APK Signature Scheme v2
+  true, signers 1, DN CN=HDrezka TV, OU=Kino6ka, O=Kino6ka, L=Unknown,
+  ST=Unknown, C=XX, SHA-256 сертификата
+  c74a133fad440b814102f83ad4b57bff02c4ad95014697583b97f4fdcfd52caa;
+- сравнение с keys/hdrezka-release.jks (без вывода пароля/содержимого ключа):
+  SHA-256 отпечаток сертификата C7:4A:13:3F:AD:44:0B:81:41:02:F8:3A:D4:B5:
+  7B:FF:02:C4:AD:95:01:46:97:58:3B:97:F4:FD:CF:D5:2C:AA = c74a133f...;
+- прежний локальный release APK 1.0.33 (android/app/build/outputs/apk/release/
+  app-release.apk) имеет тот же сертификат c74a133f... (versionCode 10033).
+
+Неизменность исходников после точки сборки:
+- APK собран из коммита 61513f6e0c253364aebdcf7203f34eecba778c76;
+- `git diff --name-only 61513f6..v1.0.34 -- android` — пусто (исходники
+  приложения и настройки сборки не менялись);
+- различия 61513f6..4d4e34a: README.md, SPEC.md, RELEASE-CANDIDATE-REPORT.md,
+  RELEASE-CANDIDATE-EVIDENCE/** — только документация/evidence;
+- после сборки рабочее дерево не менялось, APK не пересобирался.
+
+Сохранённая известная граница тестов до публикации:
+- clean build из 61513f6: JVM 87/87, lint 0 errors/139 warnings;
+- инструментальные: первый полный прогон touch API30 — 115/116 (тайминговый
+  сбой synthetic-теста Stage3ErrorUiInstrumentedTest.lateCards...,
+  «initial classification: null»); точечный повтор 6/6 (25.366 с) и повторный
+  полный прогон 116/116 (142.230 с); TV API31 — 116/116 (178.599 с);
+  API28 — 116/116 (136.084 с);
+- release APK smoke и обновление 1.0.33→1.0.34 на эмуляторе — по
+  RELEASE-CANDIDATE-REPORT.md; реальные устройства отсутствовали.

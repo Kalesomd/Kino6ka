@@ -1,0 +1,50 @@
+Релиз 1.0.34 — публикация и проверка ассетов
+============================================
+Публикация:
+- push без force: `git push -u origin release-candidate-1.0.34` —
+  [new branch] release-candidate-1.0.34 -> release-candidate-1.0.34;
+- тег создан на проверенном состоянии ветки: `v1.0.34` →
+  4d4e34ae4e7858b6ba04943db070466777456d69; push тега:
+  [new tag] v1.0.34 -> v1.0.34; удалённый refs/tags/v1.0.34 указывает на
+  тот же коммит;
+- коммит сборки APK: 61513f6e0c253364aebdcf7203f34eecba778c76; разница
+  61513f6..4d4e34a не затрагивает android/ (только README/SPEC/отчёт и
+  evidence кандидата);
+- GitHub Release: https://github.com/Kalesomd/Kino6ka/releases/tag/v1.0.34
+  (обычный публичный, не draft и не prerelease);
+- в описание релиза включены изменения этапов 1–6, требования к обновлению
+  поверх старой версии (совпадение сертификата и versionCode 10034 > 10033)
+  и известные ограничения (T126 не пройден, HTTPS-пакет правил не
+  публиковался, API24 не проверялся).
+
+Публичная запись через GitHub API (`releases/tags/v1.0.34`):
+- tag_name: v1.0.34;
+- name: HDrezka TV 1.0.34;
+- draft: false; prerelease: false;
+- published_at: 2026-12-30T23:49:33Z;
+- html_url: https://github.com/Kalesomd/Kino6ka/releases/tag/v1.0.34;
+- assets:
+  - app-release.apk — size 1982208, URL
+    https://github.com/Kalesomd/Kino6ka/releases/download/v1.0.34/app-release.apk;
+  - app-release.apk.sha256 — size 82, URL
+    https://github.com/Kalesomd/Kino6ka/releases/download/v1.0.34/app-release.apk.sha256.
+`releases/latest` также возвращает tag_name v1.0.34, draft false,
+prerelease false, с теми же двумя ассетами (проверено через публичный API).
+
+Скачивание и независимая проверка опубликованных ассетов:
+- скачаны в /private/tmp/hdrezka-published-1.0.34/;
+- SHA-256 скачанного app-release.apk:
+  b37506d55630f9d021433abd10051c44dbbdee6a972e6685ce3dcd27acca3128
+  (совпадает с принятым кандидатом и SHA в описании);
+- `cmp -s` скачанного APK и подготовленного app-release.apk — IDENTICAL;
+- скачанный app-release.apk.sha256 (82 Б):
+  b37506d55630f9d021433abd10051c44dbbdee6a972e6685ce3dcd27acca3128  app-release.apk;
+  `shasum -a 256 -c app-release.apk.sha256` — OK;
+- apksigner verify --verbose скачанного APK — Verifies, v2=true, signers=1;
+- apksigner verify --print-certs — сертификат
+  c74a133fad440b814102f83ad4b57bff02c4ad95014697583b97f4fdcfd52caa;
+- aapt dump badging скачанного APK — package io.github.kalesomd.hdrezka,
+  versionCode 10034, versionName 1.0.34, minSdk 24, targetSdk 36.
+
+Проверка встроенного updater на реальном устройстве в этот момент не
+выполнялась: `adb devices -l` пуст; see device-status.txt.
