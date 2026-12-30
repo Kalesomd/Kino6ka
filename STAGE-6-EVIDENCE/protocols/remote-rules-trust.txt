@@ -1,0 +1,147 @@
+Этап 6 — схема доверия и протокол подписанного обновления правил
+================================================================
+Проблема исходного состояния: RemoteRules принимал только точный canonical
+SHA-256, равный пину встроенной копии; изменить правила без нового APK было
+нельзя. Одна лишь проверка пина не даёт доставлять новые правила, а отказ от
+целостности недопустим.
+
+1. Модель доверия
+- Встроенные правила (assets/rules.json) входят в подписанный APK и защищены
+  canonical SHA-256-пином `RulesIntegrity` (поле remoteRules.sha256 исключено
+  из хеширования). Пин встроенной копии сохранён и проверяется тестом.
+- Публичный ключ RSA-2048 (SubjectPublicKeyInfo DER, hex) зашит в приложение:
+  `RulesTrust.REMOTE_PUBLIC_KEY_HEX`. SHA-256 от DER публичного ключа:
+  `8a5c6aad90a6246266e6632da3fee23e655ae18fe4ae37d9c550975e78c28545`.
+- Закрытый ключ подписи создан и хранится ВНЕ репозитория/APK/evidence (в
+  локальном каталоге вне рабочего дерева); в Git, APK, evidence и этот
+  протокол он не включён. Публикация пакета в реальный URL не выполнялась.
+- Источник загрузки — только HTTPS URL из встроенных правил
+  (`remoteRules.url`, в сборке — зарезервированный путь
+  `.../assets/rules-package.json`). Другой источник/URL отклоняется;
+  `remoteRules.url` в удалённом пакете не может отличаться от встроенного.
+- Подпись не слабее прежнего пина: приватный ключ не находится в APK/репо, а
+  публичный ключ фиксирован в подписанном APK; подпись охватывает точные байты
+  rules.json и packageVersion, дополнительно проверяются SHA-256 содержимого,
+  строгая schemaVersion=1 и самосогласованный canonical pin.
+
+2. Формат пакета
+JSON без лишних полей:
+  format            = "hdrezka-rules-package"
+  formatVersion     = 1 (integer)
+  packageVersion    > 0 (целое, монотонная версия)
+  rulesSha256       = SHA-256 hex точных байт rules.json (UTF-8)
+  rulesHex          = hex точных байт rules.json (<= 128 КиБ)
+  signature         = hex RSA PKCS#1 v1.5 SHA-256 подписи
+Подписываемые байты:
+  "HDREZKA-RULES-PACKAGE-V1\n" + packageVersion + "\n" + rulesBytes
+(rulesBytes — точные байты rules.json, а не переформатированный JSON).
+Сам rules.json содержит remoteRules.sha256 = canonical SHA-256 своих байт
+(тот же алгоритм RulesIntegrity); verifier проверяет это значение.
+Лимит пакета — 256 КиБ.
+
+3. Что проверяется ДО сохранения/применения (RulesPackageVerifier)
+1) размер текста пакета <= 256 КиБ; JSON-объект; только известные поля;
+2) format, formatVersion=1, целочисленный packageVersion>0;
+3) формат hex, rulesHex даже/непустой, rulesBytes <=128 КиБ;
+4) SHA-256(rulesBytes) == rulesSha256;
+5) SHA256withRSA подпись rulesSha256+version+rulesBytes публичным ключом;
+6) строгий UTF-8 decode/round-trip;
+7) Rules.parse(..., strict=true): schemaVersion=1, типы полей, HTTPS
+   startUrl/mirrors/remoteRules.url, валидные allowedHosts/blockHosts,
+   компилируемые regex страниц и adBlock, непустые селекторы/строки,
+   отсутствуют неизвестные поля;
+8) RulesRemotePolicy: startUrl, mirrors, allowedHosts и remoteRules.url
+   должны точно совпадать со встроенными;
+9) remoteRules.sha256 в удалённых правилах == canonicalSha256(rulesText).
+Любая ошибка → RulesVerifyResult.Error, пакет не записывается и не влияет на
+текущие/прошлые правила.
+
+Разрешено менять удалённо: pages, keepAlways, css, adBlock, resume
+(и содержимое их валидных полей). Нельзя менять: schemaVersion (только 1),
+startUrl, mirrors, allowedHosts, remoteRules.url, remoteRules.sha256 (должен
+быть самосогласованным canonical-пином).
+
+4. Загрузка, редиректы, лимиты (RemoteRules)
+- Только HTTPS, явный URL из bundled.remoteRulesUrl, без userinfo, порт 443.
+- Ручные редиректы (instanceFollowRedirects=false), максимум 3; Location
+  должен оставаться https на том же хосте (иной хост/порт/схема → отказ до
+  запроса к запрещённому адресу).
+- Таймауты connect 10 с / read 15 с; тело читается ограниченно <=256 КиБ;
+  HTTP-код только 200; ошибки сети/таймаут/HTTP/размер/UTF-8 → безопасный отказ.
+- Успешная загрузка фиксирует last_fetch; повтор раньше 12 часов
+  пропускается (Skipped throttled) без сетевого запроса; ошибки не сдвигают
+  last_fetch, поэтому повтор возможен.
+- Защита от отката (закрытие этапа 6, единое правило): effective bundled floor
+  = max(bundledRulesVersion, RulesTrust.BUNDLED_RULES_VERSION, 1); пакет
+  применяется только при version > floor (равная встроенной версии встроенные
+  правила не перекрывает). version < installed_version → rollback; version <
+  bundledFloor → rollback_bundled; version == bundledFloor →
+  not_newer_bundled. При отсутствующем/повреждённом кэше повтор ровно той же
+  installed_version допускается только при совпадении сохранённых
+  installed_package_sha256 и installed_rules_sha256 (иначе
+  same_version_mismatch / same_version_unverified); при целом кэше та же
+  версия → not_newer (проверка по диску, не только по памяти экземпляра;
+  восстановление пишется только при отсутствующем/повреждённом файле).
+  Другое содержимое под той же версией не принимается. Исправный кэш не
+  удаляется до подтверждения нового пакета.
+
+5. Хранение, атомарность, откат
+- Файл кэша: filesDir/rules_remote.json (содержит проверенный envelope
+  пакета); временный rules_remote.json.tmp; резервная копия
+  rules_remote.json.bak на время транзакции.
+- Запись (двухфазная): cleanup .tmp → temp write/flush/fd.sync → копия
+  прежнего target в .bak → commit pending-меток (pending_version/хеши) →
+  atomic rename temp→target → commit activated installed_version/
+  installed_package_sha256/installed_rules_sha256/last_fetch и удаление
+  pending. При сбое commit после rename файл восстанавливается из .bak (или
+  удаляется, если прежнего кэша не было), pending очищается, операция
+  возвращает meta_failed; следующее чтение видит прежнюю версию. Если
+  резервной копии не было, удаление неподтверждённого target подтверждается
+  фактическим отсутствием файла (успешный delete без исключения): при
+  false/исключении/оставшемся файле pending сохраняется, откат не считается
+  успешным (исправление T122). При аварийном завершении в окне pending
+  следующий startup откатывает неподтверждённую замену по .bak или
+  подтверждённым удалением target без backup и очищает pending/backup; если
+  откат невозможен (сбой restore/delete/нечитаемый target), startup
+  возвращает false → loadCached null/встроенные правила, fetch —
+  recovery_failed без сетевого запроса, pending/backup сохраняются для
+  повтора; неподтверждённая копия не применяется. Ошибка
+  записи/rename/backup не удаляет старую проверенную копию; неполный .tmp
+  игнорируется/очищается.
+- loadCached при каждом запуске заново проверяет подпись/хеш/схему/политику,
+  bundled-floor/installed_version и сохранённые хеши пакета; при
+  повреждённом/неподписанном/устаревшем кэше возвращает null (используются
+  встроенные правила), очищает last_fetch при порче/несовпадении хешей для
+  возможности восстановления, не удаляя сам файл до успешной замены.
+- При любой ошибке загрузки/проверки/записи MainActivity продолжает работу
+  со встроенными или последней проверенной копией.
+- Применение: MainActivity.onCreate один раз выбирает `rules` до создания
+  WebView/UiFilter/AdBlocker/навигации; новый пакет вступает в силу только
+  при следующем запуске, без частичной смены конфигурации открытой страницы.
+  «О приложении» показывает версию и дату загруженной проверенной копии.
+
+6. Воспроизводимый локальный стенд
+- Инструментальные тесты `Stage6RulesPackageInstrumentedTest` (5),
+  `Stage6RemoteRulesInstrumentedTest` (12, включая закрытие версий/сбоя
+  commit/pending) и `Stage6WorkingKeyInstrumentedTest` (2, рабочий ключ;
+  см. closure-working-key.txt): локальный ServerSocket на
+  127.0.0.1 + тестовый RulesTransport, временные RSA-ключи, генерируемые в
+  тесте (закрытый ключ не хранится в Git/APK/evidence). Покрыты успешное
+  обновление v2/v3, перезапуск (новый экземпляр RemoteRules), 12-часовой
+  лимит, same-host и cross-host redirect, HTTP 500, timeout, too large,
+  rollback/same version, tampered signature/hash/version/schema/JSON/regex,
+  critical fields, pin mismatch, write failure, incomplete .tmp, corrupt
+  cache recovery, plain HTTP source.
+  Команда: adb shell am instrument -w -r -e class \
+    io.github.kalesomd.hdrezka.Stage6RemoteRulesInstrumentedTest \
+    io.github.kalesomd.hdrezka.test/androidx.test.runner.AndroidJUnitRunner
+  (аналогично Stage6RulesPackageInstrumentedTest; см. README evidence).
+- Ручной инструмент `STAGE-6-EVIDENCE/tools/rules_package_tool.py`:
+  keygen/package/verify с openssl; проверены:
+  - package версии 2 из asset rules (URL https://rules.example/rules-package.json):
+    `version=2 rulesSha256=004a0027d28091fdcb5fa0627fcd3e954d8fc7a343c04daf404bdfecc8571de1`
+    (3537 байт правил), verify: `OK version=2 ...`;
+  - подмена packageVersion без переподписи: `bad signature` (rc=5);
+  - подмена rulesHex: `bad hash` (rc=3).
+  Приватный ключ стенда создавался в /private/tmp вне репозитория и в
+  evidence не включён.

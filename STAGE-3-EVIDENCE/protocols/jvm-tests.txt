@@ -1,0 +1,15 @@
+JVM-тесты (./gradlew :app:testDebugUnitTest, финальная сборка)
+============================================================
+Всего 63, failures 0, errors 0, skipped 0.
+
+AdBlockerTest: 8
+ExampleUnitTest: 1
+HistoryRulesTest: 6
+LaunchPolicyTest: 5
+MirrorManagerTest: 10
+MirrorProbeTest: 8  (новый: локальный HTTP-стенд, 200 рабочая/проверочная, 300/403/404/5xx, timeout, TLS, offline, редиректы allowed/foreign/loop, HEAD→GET, параллелизм ≤3, отмена, общий бюджет, ошибка online-провайдера)
+NavigationGuardTest: 4
+ResumeEntryTest: 5
+RulesIntegrityTest: 3
+SearchHistoryRulesTest: 5  (новый: нормализация/120 code points/supplementary, плотность/безопасные колонки, маршруты каталога, классификация ошибок/пустой выдачи)
+UrlPolicyTest: 8  (добавлены безопасный поисковый маршрут, readSearchQuery, sanitizeSearchQuery, safeMirrorRemap)

@@ -1,0 +1,111 @@
+Этап 6 — исследование живого сайта и правил
+============================================
+Дата: 2026-12-30/31. Устройство: Stage6_Touch_API30 (Android 11, WebView
+91.0.4472.114, 800x454), основное зеркало https://hdrezka-home.tv.
+Гостевая сессия без входа; cookie/токены/личные данные не сохранялись.
+Исследование выполнено на debug-сборке рабочего дерева; финальный APK
+f7aa3931... дополнительно проверен smoke на главной/карточке «Матрица».
+
+1. Проверенные страницы/экраны (live)
+- Главная `/`: title «Смотреть фильмы...»; ресурсы: style.673.css,
+  playerjs63.js, ads.js, script.673.js, /j/andt.js, статические постеры
+  static.hdrezka.ac; внешние рекламные попытки getter.fun, franecki.net.
+  Селекторы hideSelectors из rules.json присутствуют в DOM (subscribe,
+  b-dwnapp, collections__newest, footer, sidebar и т.д.); скрыты фильтром.
+  Снимок: screenshots/touch-live-home.png.
+- Поиск `/search/?do=search&subaction=search&q=Матрица`: 9 карточек выдачи,
+  title «Поиск по сайту»; плеер/рекламные скрипты те же; посторонних
+  попапов нет. Снимок: screenshots/touch-live-search.png.
+- Каталог `/films/`: 36 карточек, title «Смотреть онлайн фильмы...»;
+  вёрстка/постеры загружаются, реклама не добавляет новых селекторов.
+  Снимок: screenshots/touch-live-catalog.png.
+- Карточка «Матрица»
+  `/films/fiction/981-matrica-1999-latest.html`: duration=8201.652 c,
+  плеер PlayerJS и __tvPlayerInfo работают (качества 360p/480p/720p/1080p/
+  1080p Ultra), поток stream.voidboost.one загружается; постеры
+  static.hdrezka.ac загружаются. Снимок: screenshots/touch-live-title.png.
+- Вход `/login/`: отдельная страница (не попап), форма входа присутствует
+  (`input[name=login_name]`), загружается только same-site `/j/andt.js`
+  (блокируется шаблоном), внешней рекламы нет. Снимок:
+  screenshots/touch-live-login.png.
+- Всплывающие элементы: в DOM присутствуют `#login-popup`, `#register-popup`,
+  `#ps-overlay-wrap`, `#overlay`, `.b-popup`; по умолчанию скрыты, входят в
+  keepAlways и остаются рабочими. Рекламных iframe/новых popup-окон не
+  обнаружено.
+
+2. Обнаруженные рекламные/околорекламные запросы и признаки
+- Inline-загрузчик рекламы в HTML (повторяется в двух вариантах) делает
+  `fetch('https://getter.fun')`, формирует `gfp` и подключает
+  `//<domain>/js/lib.js?gfp=<hash>[&no_dmp=1]`.
+  Зафиксированы домены: `franecki.net` (основной) и `franeski.net`
+  (fallback в onerror). Домены из `getter.fun` ротируются: отдельный
+  исследовательский GET к `https://getter.fun` (вне приложения, без
+  пользовательских данных) вернул двойной base64 `["ad2the.net"]`.
+  Поэтому широкие host-блокировки для `ad2the.net`/`franeski.net` не
+  добавлялись: ротация уже покрывается существующим URL-шаблоном
+  `/js/lib\.js\?gfp=`, независимым от хоста.
+- `https://an.dittolytics.com/api` — inline `window.op('init',{apiUrl:...})`;
+  same-site `/j/andt.js` (defer async). Существующие blockHosts/шаблон
+  покрывают; `https://hdrezka-home.tv/j/andt.js` блокируется шаблоном,
+  при этом same-site `ads.js` и `playerjs63.js` не блокируются.
+- VAST-конфиг плеера в live HTML карточки:
+  `preroll: https://franecki.net/assets/vendor/3736...xml?v=3.0&abfn=mbn2r056csd3...`
+  и `.../49ae...xml?v=3.0...`, `midroll: .../ed2a...xml?v=3.0...`
+  (time 45%). Хост `franecki.net` уже в blockHosts — все VAST-запросы
+  блокируются; `fallbackStream` `https://arial.trymeter.org/ajax/` не
+  блокируется, чтобы не ломать резервный поток.
+- В inline-скрипте карточки найдена функция `mbn2r056csd3(a)` с base64
+  `aHR0cHM6Ly9nZXQyLmZ1bi9wb2ludC8/bWV0aG9kPXZpZGVvX2xpbmsyJnhsPQ==`
+  → `https://get2.fun/point/?method=video_link2&xl=`; она используется как
+  `abfn` в VAST-URL. В заблокированном плеере сетевой запрос к get2.fun не
+  наблюдался (upstream VAST franecki.net не загрузился), поэтому правило
+  добавлено как узкое защитное (неподтверждённое сетевым запросом):
+  `^https?://(?:[a-z0-9-]+\.)?get2\.fun/point/\?method=video_link2(?:&|$)`.
+  Широкий blockHosts для get2.fun не добавлялся.
+- Performance entries на карточке показывают попытки getter.fun,
+  franecki.net/js/lib.js?gfp=..., /j/andt.js, franecki.net/assets/vendor/...;
+  при этом страница, постеры, video HLS-манифест и плеер работают, то есть
+  блокировка не ломает необходимые ресурсы. `get2.fun` в performance
+  entries отсутствует.
+- Live-проверка нового селектора: в DOM карточки есть
+  `<div id="b-post__prem_holder" style="display:none; ...">` (внутри
+  сохраняемого `.b-content__main`); селектор `.b-post__prem_holder`
+  (класс) в DOM даёт 0 совпадений, а `#b-post__prem_holder` — 1.
+  При принудительном `style.display='block'` uifilter сразу добавляет
+  `tv-hidden` и computed display остаётся none.
+
+3. Предлагаемые изменения rules.json и доказательства
+1) `adBlock.hideSelectors += "#b-post__prem_holder"` — наблюдаемый DOM:
+   id `b-post__prem_holder` (class-селектор не срабатывал); причина: скрыть
+   Premium-промо-оверлей внутри сохраняемого контейнера карточки, не
+   затрагивая плеер/описание. Проверено live и тестом asset-правил.
+2) `blockUrlPatterns` `/j/andt\.js` → `/j/andt\.js(?:[?#]|$)` — наблюдаемый
+   URL: `https://hdrezka-home.tv/j/andt.js`; причина: не блокировать
+   похожие имена (например `andt.js.map`), сохраняя блокировку скрипта.
+3) `blockUrlPatterns += "^https?://(?:[a-z0-9-]+\\.)?get2\\.fun/point/\\?method=video_link2(?:&|$)"` —
+   наблюдаемый признак: base64-URL в live HTML `mbn2r056csd3`/VAST `abfn`;
+   причина: узкая блокировка ad-колбэка без широкой блокировки хоста;
+   оговорка: прямой сетевой запрос не перехвачен, правило защитное.
+4) `remoteRules.url` переведён на зарезервированный путь подписанного пакета
+   `.../assets/rules-package.json` (не публиковался), canonical-пин
+   встроенного файла пересчитан:
+   `0882eb013bffc3c320f02e02b6962eb8eb18bdb030ee30e7dc0bc907fe84f420`.
+   Причина: пакет формата rules-package не является обычным rules.json;
+   проверка целостности встроенной копии сохранена (RulesIntegrity).
+
+4. Ограничения исследования
+- Другие зеркала в гостевой сессии недоступны; live проверено на основном.
+- Живые ТВ-приставка и сенсорное устройство отсутствуют; проверки только на
+  одноразовом эмуляторе touch API 30. На TV live в этапе 6 не проверялось.
+- Рекламные домены за пределами перечисленных не перечисляются как
+  подтверждённые; для неподтверждённых хостов широкие правила не добавлялись.
+
+5. Smoke финального APK f7aa3931... (touch API 30, чистые данные)
+- Главная: window.__tvFilterInstalled=true; в __tvFilterConfig.adBlock.hide
+  присутствует `#b-post__prem_holder`, playerStrategy=skip.
+- Карточка «Матрица»: video.duration=8201.652; __tvPlayerInfo доступен,
+  качества 360p/480p/720p/1080p/1080p Ultra; #b-post__prem_holder имеет
+  tv-hidden; performance resource содержит stream.voidboost.one (видео
+  загружается); среди попыток рекламных ресурсов getter.fun, franecki.net,
+  /j/andt.js, get2.fun — 8 записей (ответы блокируются AdBlocker, страница и
+  поток работают). Живой HLS/плеер не нарушены новыми правилами.

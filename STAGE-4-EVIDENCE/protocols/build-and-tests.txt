@@ -1,0 +1,38 @@
+Этап 4 — финальная сборка и результаты проверок
+================================================
+Исходная точка: HEAD 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33/10033),
+незакоммиченные изменения этапов 2–3 и closure сохранены (git status — рабочее дерево грязное).
+Базовая сборка этапа 3 (см. baseline.txt): APK SHA-256 73875894237c79e1b62151170c2396220f0b6a7d12709ba418170bdca214fd16.
+Финальная временная копия: /tmp/stage4-final.U75Bnn/android (rsync без build/, .gradle,
+keystore.properties, local.properties, *.jks, *.keystore).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+Результат: BUILD SUCCESSFUL.
+Версия: 1.0.33 (10033), minSdk 24, targetSdk 36; подпись CN=Android Debug, SHA-256 сертификата
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+Финальный APK: 34c628524bae4d8ab7b9476fe03ac376397e28f9026c6ad796ca633cb5818baa (7 819 391 Б).
+Финальный androidTest APK: a0f9dff7da93f44da80250eaf944d9d4bb824321776c58b315e181031ff7ecdf (776 212 Б).
+JVM-тесты: 68, 0 failures/errors/skipped (добавлены 5 тестов PlaybackControlRulesTest).
+Lint: 0 errors, 131 warnings (5 новых предупреждений категорий ресурсов/UseKtx; ошибок нет).
+node --check tvkeys.js — OK; node --check uifilter.js — OK.
+
+Инструментальные тесты (финальный APK 34c62852..., test APK a0f9dff7...):
+- Stage4_TV_API31: Android 12 (API 31), google-tv, arm64-v8a, 1920x1080, плотность 320,
+  WebView 91.0.4472.114, пульт/D-pad — OK (59 tests), 0 failures.
+- Stage4_Touch_API30: Android 11 (API 30), google_apis, arm64-v8a, 800x454, плотность 240,
+  WebView 91.0.4472.114, сенсор — OK (59 tests), 0 failures.
+- Stage4_API28: Android 9 (API 28), google_apis, arm64-v8a, 800x454, плотность 240,
+  WebView 66.0.3359.158 — OK (59 tests), 0 failures.
+На touch/API28 перед прогоном отключены системные анимации (window/transition/animator=0)
+для стабильности Espresso; на API28 также отключены immersive-confirm/screensaver.
+Состав (одинаков на всех профилях): DataPreservation 2, Example 1, LegacyResumeImporter 4,
+LibraryStore 8, MainActivityUi 9, MirrorProbe 3, SearchHistoryStore 4, SettingsStore 2,
+Stage3ErrorUi 6, Stage3WebView 5, Stage4Activity 9, Stage4WebView 3, WebViewJs 3.
+Примечание по API 28: в синтетических Activity-тестах WebView 66 не поддерживает WebMessageListener,
+а onJsPrompt для loadDataWithBaseURL сообщает about:blank (штатный origin-guard его отклоняет);
+в тесте установлен локальный шим window.tvHost, пересылающий те же сообщения в приватные
+обработчики MainActivity. Реальный мост на API 28 проверен на живом сайте: title-страница
+«Во все тяжкие» загрузилась, mainActivity/JS PlaybackSnapshot вернул текущую серию/следующую,
+карточка отправила cardMeta (видна нативная звезда «В избранное»), в logcat нет
+«Blocked host prompt from untrusted origin» от живого origin.
+Одноразовые AVD Stage4_TV_API31 / Stage4_Touch_API30 / Stage4_API28 созданы для этапа 4;
+пользовательские AVD не затрагивались.

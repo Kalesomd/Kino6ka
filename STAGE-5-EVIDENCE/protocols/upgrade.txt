@@ -1,0 +1,55 @@
+Этап 5 — обновление поверх принятой сборки этапа 4 с сохранением данных
+=======================================================================
+Профиль: Stage5_API28 (Android 9, WebView 66.0.3359.158, 800x454).
+Пакет: io.github.kalesomd.hdrezka, versionName 1.0.33 / versionCode 10033,
+debug-сертификат 78b334dc... (та же подпись у обеих сборок).
+
+Исходная сборка этапа 4 (принятая):
+- SHA-256 f729f1c8ab79ce3c8138dc3da067220494a1378e3de52b240ac163ed8b35d545,
+  7 500 655 Б (/private/tmp/stage4c-final.qo3Npq/.../app-debug.apk).
+
+Финальная сборка этапа 5:
+- SHA-256 23806ab73a321a58e7e7f8c42c430a72b816e8858645c8a7ba3103538d8d0c8d,
+  7 565 843 Б (/private/tmp/stage5-final.SvvZLz/.../app-debug.apk).
+
+Подготовка данных в сборке этапа 4 (реальные действия в UI/WebView, гость):
+- очистка данных приложения, установка APK этапа 4, запуск, переход на
+  /films/fiction/981-matrica-1999-latest.html;
+- нажата кнопка «В избранное» (favorites=1);
+- установлена позиция 300 c и отправлен прогресс: в history появилась запись
+  card:films:id:981, translator=56 (Дубляж), time_sec=300, duration_sec=8201,
+  finished=0; cards=1;
+- в настройках размер субтитров переключён 100%→125% (prefs subtitle_scale=125).
+Снимок БД до обновления (SQLite + WAL): user_version=2, таблицы cards,
+favorite_categories, favorites, history, meta, search_history; favorites=1,
+history=1, search_history=0, cards=1.
+
+Обновление:
+- adb install -r -t <финальный app-debug.apk> (без очистки данных) → Success;
+- холодный запуск MainActivity этапа 5 (миграция v2→v3 при открытии БД).
+
+Факт после обновления (БД скопирована с -wal/-shm):
+- user_version=3;
+- таблицы: android_metadata, cards, favorite_categories, favorites, history,
+  material_preferences, meta, search_history, sqlite_sequence;
+- favorites=1 (сохранено), cards=1 (сохранено), search_history=0;
+- history: card:films:id:981, translator=56, time_sec=300, duration_sec=8201,
+  finished=0 (сохранено без изменений);
+- новая таблица material_preferences создана, записей 0;
+- SharedPreferences hdrezka_settings: subtitle_scale=125 и
+  last_mirror=https://hdrezka-home.tv сохранены.
+
+Вывод: обновление поверх принятой сборки этапа 4 проходит без потери
+пользовательских данных; существующая схема v2 расширяется до v3 только
+добавлением material_preferences (и индекса), настройки сохраняются.
+
+Дополнение закрытия (финальный APK 35eb3dee...):
+- На Stage5_API28 повторена установка поверх принятой сборки этапа 4
+  f729f1c8... с данными (избранное=1, history: card:films:id:981, time_sec=300;
+  БД v2) → установлен финальный APK закрытия
+  35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb без
+  очистки данных → Success.
+- После запуска и остановки: user_version=3, таблица material_preferences
+  создана (0 записей), favorites=1, history (card:films:id:981, 300 c)
+  сохранены; SharedPreferences last_mirror сохранён. Схема/миграция БД при
+  закрытии не менялись; тест миграции v2→v3 входит в 92/92 на API28.

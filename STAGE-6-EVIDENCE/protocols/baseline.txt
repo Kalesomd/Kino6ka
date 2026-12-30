@@ -1,0 +1,69 @@
+Этап 6 — исходное состояние до изменений
+=========================================
+Дата: 2026-12-30/31 (локальная сессия).
+HEAD: 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33/10033),
+незакоммиченное рабочее дерево этапов 2–5 и закрытия (87 строк git status,
+13 изменённых/удалённых + новые файлы). Commit/push/тег/релиз не выполнялись.
+Пользовательские данные, keys/ и отчёты этапов 1–5 не изменялись.
+
+Версия и подпись:
+- versionCode 10033, versionName 1.0.33, minSdk 24, targetSdk 36.
+- Ориентир debug-сборки этапа 5 (принятая точка):
+  /private/tmp/stage5c-final.iZbjWG/android/app/build/outputs/apk/debug/app-debug.apk,
+  SHA-256 35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb,
+  7 570 239 Б; V2 Signer CN=Android Debug,
+  certificate SHA-256 78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+
+Правила и текущий пин:
+- assets/rules.json: schemaVersion=1; startUrl=https://hdrezka-home.tv/;
+  mirrors: hdrezka.ag, hdrezka.fi, hdrezka.sh, hdrezka.website;
+  allowedHosts: hdrezka-home.tv, hdrezka.ag, hdrezka.fi, hdrezka.sh,
+  hdrezka.website; 4 page-правила (home/search/title/catalog); 7 keepAlways;
+  6 CSS-строк; resume-селекторы; 24 hideSelectors; adBlock.player.strategy=skip.
+- adBlock.blockHosts: franecki.net, getter.fun, bashirian.biz, godsave.lgbt,
+  reichelcormier.bid, an.dittolytics.com.
+- adBlock.blockUrlPatterns: [?&]auid=, [?&]adwuid=, [?&]dmpguid=,
+  /assets/pack/, /js/lib\.js\?gfp=, /j/andt\.js.
+- remoteRules.url:
+  https://raw.githubusercontent.com/Kalesomd/Kino6ka/main/android/app/src/main/assets/rules.json
+- remoteRules.sha256:
+  2c3047057d87bdf47e2bc29cd3877b9b53fcd1aec95b729af33c7a577e48a63c
+  (канонический SHA-256; совпадает с RulesIntegrity.canonicalSha256 встроенного
+  файла).
+
+Базовые тесты (до изменений этапа 6):
+- JVM: 77/77, 0 failures/errors/skipped (повторно :app:testDebugUnitTest,
+  BUILD SUCCESSFUL; лог /tmp/stage6-baseline-jvm.log).
+- Инструментальные (финальная сборка этапа 5, три одноразовых AVD):
+  touch API 30 — 92/92 (155.624 с); TV API 31 — 92/92 (167.467 с);
+  API 28 — 92/92 (136.666 с).
+  Логи /tmp/stage5c-final-instr-{touch2,tv,api28-3}.log.
+
+Доступность целевых устройств:
+- Реальные ТВ-приставка и сенсорное устройство на момент baseline отсутствуют
+  (adb devices пуст); пользовательские AVD (Car_BOX, KinoTestTV, Pixel_6,
+  Television_1080p, WV_API28_ARM64) не используются и не изменяются.
+- Для проверок этапа 6 будут использованы отдельные одноразовые AVD профилей
+  touch API 30 / TV API 31 / API 28.
+
+Найденные риски baseline (до изменений):
+1. Удалённый rules.json принимается только при canonical SHA-256, равном пину
+   встроенного файла; изменить правила без нового APK невозможно. Механизм
+   нельзя выдавать за полноценное обновление изменённых правил.
+2. RemoteRules.fetchAsync не проверяет источник редиректа
+   (instanceFollowRedirects=true), не ограничивает число/домен редиректов.
+3. Запись кэша неатомарна: file.delete() + temp.renameTo(); обрыв/ошибка
+   rename могут потерять прежнюю проверенную копию. Временный файл не
+   очищается/не валидируется при старте.
+4. Нет понятия версии пакета/правил и защиты от отката; loadCached проверяет
+   только pin, совпадающий со встроенным.
+5. Rules.parse терпимо пропускает некорректные regex страниц/рекламных
+   шаблонов (пишет warning) — для подписанного удалённого пакета нужна строгая
+   структурная валидация до сохранения/применения.
+6. Нет ограничения изменяемых удалённо полей: будущий подписанный пакет не
+   должен уметь менять startUrl/mirrors/allowedHosts/remoteRules (критические
+   разрешения навигации/источника) без нового APK.
+7. Проверка «не чаще раза в 12 часов» опирается на prefs last_fetch и не
+   обновляется при ошибке; нужно сохранить/проверить тестом.
+8. UI «О приложении» показывает cachedAt только по lastModified файла, без
+   версии/источника удалённого пакета.

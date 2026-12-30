@@ -1,0 +1,104 @@
+Закрытие этапа 5 — чистая сборка, тесты и проверки (дубль ID озвучки)
+=====================================================================
+Исходная точка: финальная сборка этапа 5 до закрытия
+23806ab7... (74 JVM, 85/85 инструментальных × 3 профиля).
+Версия/подпись не менялись: 1.0.33 / versionCode 10033, minSdk 24, targetSdk 36,
+debug-сертификат
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+Commit/push/тег/релиз и этап 6 не выполнялись.
+
+Финальная чистая temp-сборка закрытия
+-------------------------------------
+Каталог: /private/tmp/stage5c-final.iZbjWG/android (копия рабочего дерева без
+.git, build, .gradle, .kotlin, .idea, keystore.properties, local.properties,
+*.iml).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+  :app:assembleDebugAndroidTest :app:lintDebug --console=plain
+Результат: BUILD SUCCESSFUL in 41s (82 задачи, все выполнены).
+Лог: /tmp/stage5c-final-build.log (временный).
+
+Артефакты:
+- app-debug.apk: SHA-256
+  35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb,
+  7 570 239 Б;
+- app-debug-androidTest.apk: SHA-256
+  d0069c023c8495ddf776c3fe82ccd1fa8f5e02dccd09a8dcf671ff4177eb37a3,
+  723 985 Б.
+
+JVM-тесты: 77 / 0 failures / 0 errors / 0 skipped.
+Прирост к 74: TranslatorRulesTest (3 теста) — нормализация пробелов/регистра,
+запрет частичных совпадений, выбор пары ID+название при дубле ID, безопасное
+поведение старой записи с пустым названием (только уникальный ID), подтверждение
+пары.
+
+Инструментальные тесты финального APK: 92 / 0 failures на каждом профиле
+-------------------------------------------------------------------------
+Установлены APK и androidTest APK из чистой temp-сборки; данные приложения
+очищены перед прогонами.
+- Stage5_Touch_API30 (Android 11, WebView 91.0.4472.114, 800x454):
+  OK (92 tests), 155.624 с (лог /tmp/stage5c-final-instr-touch2.log).
+  Первый прогон после холодного старта нового AVD дал 1 сбой существующего
+  MainActivityUiTest из-за отсутствия фокуса корня Espresso; изолированный
+  повтор и полный повторный прогон — успешны.
+- Stage5_TV_API31 (Android TV 12, WebView 91.0.4472.114, 1920x1080):
+  OK (92 tests), 167.467 с (лог /tmp/stage5c-final-instr-tv.log).
+- Stage5_API28 (Android 9, WebView 66.0.3359.158, 800x454):
+  OK (92 tests), 136.666 с (лог /tmp/stage5c-final-instr-api28-3.log).
+  На свежем AVD Android 9 системный оверлей ImmersiveModeConfirmation
+  перехватывал фокус (3 ошибки Espresso RootViewWithoutFocus в старом
+  MainActivityUiTest); после штатного подтверждения immersive-режима
+  (settings put secure immersive_mode_confirmations confirmed) и закрытия
+  оверлея полный прогон 92/92 прошёл.
+
+Прирост инструментальных тестов: +7 к 85.
+- Stage5ActivityInstrumentedTest (+6, всего 14):
+  1) duplicateTranslatorIdManualSwitchBothDirectionsSavesSelectedPair —
+     DOM содержит два разных .b-translator__item[data-translator_id=80];
+     первый активен → выбор второго: активен именно «Гоблин (реж. версия)»,
+     сохранены id=80/label=Гоблин (реж. версия), позиция 300 c, paused=true,
+     серия S01E02; второй активен → выбор первого: активен «Гоблин»,
+     сохранены id=80/label=Гоблин, позиция 240 c, paused=true, серия S01E02;
+  2) duplicateTranslatorIdSavedSecondAppliedWhenSiteActivatesFirstAcrossMirror —
+     сохранён второй (80/Гоблин (реж. версия)); после загрузки зеркала, где
+     сайт активировал первый 80/Гоблин, приложение переключило на второй
+     (счётчик переключений ≥1), позиция 30 c/пауза/серия сохранены;
+  3) duplicateTranslatorIdSavedVariantMissingDoesNotMatchOtherSameId —
+     сохранён второй, в DOM остался только первый с тем же id=80: активным
+     остался первый, позиция 30 c/пауза/серия не изменены, сохранённая пара
+     не перезаписана;
+  4) duplicateTranslatorIdSiteDoesNotSwitchDoesNotSaveOrOverwritePreference —
+     сайт игнорирует клик (активным остаётся первый 80/Гоблин): успех не
+     подтверждён, новое предпочтение не записано, позиция 300 c/paused=true
+     не изменены;
+  5) duplicateTranslatorIdStaleResponseAfterPageChangeNotSaved — клик запущен,
+     но до подтверждения страница сменена: предпочтение не сохранено;
+  6) uniqueTranslatorIdStillWorksInDuplicateDomAndPreservesPlayback —
+     уникальный id=56/Дубляж в том же DOM с дублем 80: сохранён id=56/label
+     Дубляж, активным стал 56/Дубляж, позиция 300 c/пауза/серия сохранены.
+  Все утверждения проверяют нормализованное активное название (и id), а не
+  только id; тесты используют Activity, нативный обработчик chooseTranslator,
+  WebBridge/JS-мост и реальный tvkeys.js.
+- Stage5WebViewInstrumentedTest (+1, всего 8):
+  duplicateTranslatorIdUsesPairAndRejectsWrongOrAmbiguousVariant — прямой
+  JS-мост: переключение 80/Гоблин → 80/Гоблин (реж. версия) с подтверждением
+  позиции/паузы; повторное применение второго — already_active с его названием;
+  старая запись с пустым названием при дубле id=80 → translator_ambiguous;
+  сайт не переключил элемент → ok=false/switch_failed, активным остался первый,
+  позиция не изменилась. В DOM проверено наличие двух элементов с id=80.
+
+Статические проверки
+--------------------
+- lintDebug: 0 errors, 140 warnings.
+- node --check tvkeys.js, uifilter.js — OK.
+- git diff --check — OK (без вывода).
+- Временные отладочные метки (Stage5c/Stage5Dbg) в исходниках отсутствуют.
+
+Live-сценарий и документы
+-------------------------
+- protocols/closure-live-duplicate-translator.txt — живая «Матрица» (гость):
+  Гоблин ↔ Гоблин (реж. версия), сохранение пары id=80+название, позиция/пауза,
+  повторное открытие; финальный APK 35eb3dee... также проверен live.
+- protocols/upgrade.txt — миграция v2→v3 не менялась; тест миграции входит в
+  92/92 на API28.
+- Обновлены SPEC.md, README.md, STAGE-5-REPORT.md (T101–T103),
+  STAGE-5-CLOSURE-REPORT.md, STAGE-5-EVIDENCE/README.md.

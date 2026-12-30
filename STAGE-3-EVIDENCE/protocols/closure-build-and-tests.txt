@@ -1,0 +1,20 @@
+Закрытие замечаний этапа 3 — финальная сборка и проверки
+========================================================
+Исходный HEAD: 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33 / 10033); изменения этапа 2/3 остаются незакоммиченными.
+Финальная временная копия: /tmp/stage3-closure-final2.xbqWw2/android (без build/.gradle/keystore.properties/local.properties/*.jks).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+Результат: BUILD SUCCESSFUL
+Версия: 1.0.33 (10033), minSdk 24, targetSdk 36. Подпись debug: CN=Android Debug; SHA-256 сертификата 78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+Финальный APK: 73875894237c79e1b62151170c2396220f0b6a7d12709ba418170bdca214fd16 (7 464 143 Б).
+Финальный androidTest APK: d577185060022ef53227724244883821d7672f08220822bdf9350227d57df6c7 (667 153 Б).
+JVM-тесты: 63 (0 failures/errors/skipped).
+Lint: 0 errors, 126 warnings (ошибок нет; предупреждения прежних категорий).
+node --check tvkeys.js — OK; node --check uifilter.js — OK.
+Живые сценарии T70/T74/T78/T80/T82 выполнены на touch API 30 (`Stage3C_Touch_API30`) на экземпляре с тем же SHA-256 APK 73875894... (рабочая копия /tmp/stage3-closure-work имела идентичный shasum APK); на TV API 31 и API 28 полные живые сценарии не выполнялись — только инструментальные/JVM-проверки и анализ кода.
+
+Инструментальные тесты (финальный APK 73875894..., test APK d5771850...):
+- Stage3C_TV_API31: Android 12 (API 31), google-tv, 1920x1080, плотность 320, WebView 91.0.4472.114 — OK (45 tests), 0 failures.
+- Stage3C_Touch_API30: Android 11 (API 30), google_apis, 800x454, плотность 240, WebView 91.0.4472.114 — OK (45 tests), 0 failures.
+- Stage3C_API28: Android 9 (API 28), google_apis, 800x454, плотность 240, WebView 66.0.3359.158 — OK (45 tests), 0 failures.
+Состав (одинаков на всех профилях): DataPreservationInstrumentedTest 2, ExampleInstrumentedTest 1, LegacyResumeImporterInstrumentedTest 4, LibraryStoreInstrumentedTest 8, MainActivityUiTest 8, MirrorProbeInstrumentedTest 3, SearchHistoryStoreInstrumentedTest 4, SettingsStoreInstrumentedTest 1, Stage3ErrorUiInstrumentedTest 6, Stage3WebViewInstrumentedTest 5, WebViewJsInstrumentedTest 3.
+Для API 28 перед прогоном отключены системное подтверждение immersive-режима и screensaver, чтобы системный оверлей не перехватывал фокус Espresso.

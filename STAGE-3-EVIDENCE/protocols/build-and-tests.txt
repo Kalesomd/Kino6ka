@@ -1,0 +1,17 @@
+Финальная сборка этапа 3 (временная копия без ключей/выходов)
+================================================================
+Исходный HEAD: 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33 / 10033), Stage 2 changes uncommitted.
+Финальная копия: /tmp/stage3-final4.60YEFU/android (создана rsync без build/.gradle/keystore.properties/local.properties/*.jks).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+Результат: BUILD SUCCESSFUL
+
+Версия: 1.0.33 (versionCode 10033), minSdk 24, targetSdk 36.
+Подпись debug: CN=Android Debug; SHA-256 сертификата 78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6 (совпадает с базовой Stage 2).
+Базовый APK Stage 2 для обновления: 3395dfac23b07651de3d2014e3e28461d59d1f1349af5e5f4b3805cc9b515893 (7 359 890 Б).
+Финальный APK: 206b2a08c21bfd95eb0db1f9aaca2bce425003796bba8d1137a3ff8dc6661fc3 (7 463 435 Б).
+Финальный androidTest APK: 69339933552d21aa99b9a892ad2ec3f548bafa02274a9015ff71c8ba7f1fb204 (663 969 Б).
+JVM-тесты: 63 (0 сбоев/ошибок/пропусков).
+Lint: 0 errors, 126 warnings (базовый Stage 2: 0 errors, 108 warnings; рост — UseKtx/UnusedResources/ButtonStyle в новых ресурсах).
+node --check tvkeys.js — OK; node --check uifilter.js — OK.
+
+Примечание о снимках: скриншоты интерфейса сняты в финальном цикле на сборке 633b839fbe999725c827d2edeeb9a534983fd8a80b06e7b98136195119538180; единственное отличие финального APK 206b2a08... — закрытие libraryStore в onDestroy (исправление утечки SQLite-соединения, найденной на API 28). Все 42 инструментальных теста на финальном APK пройдены на TV, touch и API 28.

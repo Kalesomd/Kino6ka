@@ -1,0 +1,19 @@
+Инструментальные тесты (финальный APK 206b2a08..., test APK 69339933...)
+Устройство: Stage3_Touch_API30: Android 11 (API 30), google_apis, arm64-v8a, 800x454, плотность 240 (≈533x303 dp), имеет сенсорный ввод, WebView 91.0.4472.114.
+Команда: adb -s <serial> shell am instrument -w -r io.github.kalesomd.hdrezka.test/androidx.test.runner.AndroidJUnitRunner
+Результат: OK (42 tests), 0 failures.
+
+По классам:
+DataPreservationInstrumentedTest: 2
+ExampleInstrumentedTest: 1
+LegacyResumeImporterInstrumentedTest: 4
+LibraryStoreInstrumentedTest: 8
+MainActivityUiTest: 8
+MirrorProbeInstrumentedTest: 3
+SearchHistoryStoreInstrumentedTest: 4
+SettingsStoreInstrumentedTest: 1
+Stage3ErrorUiInstrumentedTest: 4
+Stage3WebViewInstrumentedTest: 4
+WebViewJsInstrumentedTest: 3
+
+Примечание для API 28: на одноразовом AVD заранее отключено системное подтверждение immersive-режима (settings put secure immersive_mode_confirmations confirmed) и screensaver, чтобы системный оверлей не перехватывал фокус Espresso.

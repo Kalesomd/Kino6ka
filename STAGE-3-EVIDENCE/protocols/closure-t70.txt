@@ -1,0 +1,12 @@
+T70 — поиск → карточка → Back (живой сайт, touch)
+=================================================
+Устройство: Stage3C_Touch_API30 (800x454, Android 11, WebView 91). Сборка: APK SHA-256 73875894... (финальная).
+Начальное состояние: главная, гостевая сессия, поиск ещё не открыт.
+
+Действия и фактические результаты:
+1. Нативное меню → «Поиск», ввод тестового запроса «Matrix», «Найти» → открылась `https://hdrezka-home.tv/search/?do=search&subaction=search&q=Matrix`; поле `#search-field` = «Matrix», результатов 9, scrollY=0 (screenshots/closure/closure-t70-results.png).
+2. В результатах выбрана и сфокусирована карточка №6 (`.../films/documentary/38494-sboy-v-matrice-2021.html`), страница прокручена: зафиксировано scrollY=382, ссылка видна (rect top=141, bottom=403 CSS), фокус на ссылке. Клик по карточке → открылась карточка `https://hdrezka-home.tv/films/documentary/38494-sboy-v-matrice-2021.html` (screenshot closure-t70-title.png).
+3. Аппаратная кнопка Back (keyevent 4) → вернулись на `https://hdrezka-home.tv/search/?do=search&subaction=search&q=Matrix`.
+   Проверка DOM: поле `#search-field` = «Matrix»; результатов 9; scrollY=382 (совпал с исходным); `document.activeElement` — исходная ссылка карточки `.../38494-sboy-v-matrice-2021.html`, элемент видим в viewport (screenshot closure-t70-back.png).
+Ожидание: восстановлены запрос, список результатов, прокрутка и фокус на исходной карточке без повторного ввода.
+Итог: полный live-сценарий выполнен только на touch API 30. На TV API 31 и API 28 полный live-сценарий не выполнялся; там пройдены отдельные инструментальные тесты (`Stage3WebViewInstrumentedTest.searchHintsRestoreIsStructuredSafeAndDoesNotStoreHtml` — безопасное структурированное восстановление живых подсказок; `MainActivityUiTest.searchDialogDraftSurvivesRecreateAndTypingDoesNotSaveQuery` — черновик диалога после пересоздания Activity, ввод не сохраняет запрос; `Stage3ErrorUiInstrumentedTest.pendingSearchQuerySurvivesActivityRecreate` — сохранение ожидающего запроса), JVM `UrlPolicyTest.searchRoutesKeepQueryAndNeverBecomeLastRoute` (маршрут поиска сохраняет query и не становится «Последней страницей»). Восстановление прокрутки/фокуса результатов на Back подтверждено live только на touch; на TV/API28 — только анализ кода `tvkeys.js` (`saveState`/`restoreState`) и `MainActivity`.

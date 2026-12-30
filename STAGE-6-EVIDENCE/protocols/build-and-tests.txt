@@ -1,0 +1,101 @@
+Этап 6 — чистая сборка, тесты и проверки
+=========================================
+Исходная точка: HEAD 028411883fab8aa7c16ee73fa84914317d55e2ba,
+1.0.33/10033; принятая debug-сборка этапа 5:
+35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb
+(7 570 239 Б). Базовые тесты до изменений: JVM 77/77; инструментальные
+92/92 × 3 профиля (см. baseline.txt).
+
+Финальная чистая temp-сборка
+----------------------------
+Каталог: /private/tmp/stage6-final.Lj9DaQ/android (копия рабочего дерева без
+.git, build, .gradle, .kotlin, .idea, keystore.properties, local.properties,
+*.iml).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+  :app:assembleDebugAndroidTest :app:lintDebug --console=plain
+Результат: BUILD SUCCESSFUL in 1m 19s (82 задачи, все выполнены).
+Лог: /tmp/stage6-final-build.log (временный).
+
+Артефакты:
+- app-debug.apk: SHA-256
+  f7aa3931024e56681c7857f96b133d2a40ec4e1a9d59fa8af2182fe73483006d,
+  7 586 067 Б;
+- app-debug-androidTest.apk: SHA-256
+  8674acca2b40eac1e7e2705e16280e8373c29e74178cd2857958cac518d5ed62,
+  745 769 Б.
+Версия: versionName 1.0.33 / versionCode 10033, minSdk 24, targetSdk 36.
+V2 Signer: CN=Android Debug, certificate SHA-256
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6
+(подпись/версия не менялись).
+
+JVM-тесты: 87 / 0 failures / 0 errors / 0 skipped (+10 к 77):
+- RulesPackageCryptoTest (3): SHA256withRSA подпись точных байт и версии,
+  повреждение rules/version/hash/signature/ключа, hex codec, валидность
+  встроенного RSA-ключа и доступность SHA256withRSA;
+- RulesRemotePolicyTest (2): mutable-копия проходит, изменения
+  startUrl/mirrors/allowedHosts/remoteRules.url отклоняются;
+- AdBlockerPatternsTest (4): ротация через /js/lib.js?gfp= (ad2the.net,
+  franeski.net, franecki.net), подтверждённые хосты/VAST, auid/adwuid/
+  dmpguid/assets/pack/andt/get2 endpoint, отрицательные похожие запросы
+  (постер, HLS-поток, playerjs/ads.js, login/registration, lib.js?v=2,
+  assets/packages, andt.js.map, get2.fun/other и др.);
+- RulesTransportTest (1): UrlConnectionRulesTransport отклоняет http://,
+  userinfo и некорректный URL.
+
+Инструментальные тесты финального APK: 105 / 0 failures на каждом профиле
+--------------------------------------------------------------------------
+Установлены APK и androidTest APK из чистой temp-сборки, данные приложения
+очищены; использованы одноразовые AVD Stage6_*.
+- Stage6_Touch_API30 (Android 11, WebView 91.0.4472.114, 800x454):
+  OK (105 tests), 171.539 с (/tmp/stage6-final-instr-touch.log);
+- Stage6_TV_API31 (Android TV 12, WebView 91.0.4472.114, 1920x1080):
+  OK (105 tests), 174.173 с (/tmp/stage6-final-instr-tv.log);
+- Stage6_API28 (Android 9, WebView 66.0.3359.158, 800x454):
+  OK (105 tests), 133.59 с (/tmp/stage6-final-instr-api28.log).
+На API28 перед прогоном штатно подтверждён системный
+immersive_mode_confirmations=confirmed (иначе старый Espresso-тест не
+получает фокус корня). Все 92 прежних регрессионных теста этапов 1–5 прошли.
+Прирост: +13 к 92:
+- Stage6RulesPackageInstrumentedTest (5): asset strict parse/pin/adBlock
+  матрица; WebViewConfigurator блокирует ad-субресурс, но пропускает
+  main-frame/постер/HLS/вход; verifier принимает валидный пакет и mutable
+  изменения; отклоняет tampered signature/hash/version/format/hex/JSON/
+  schema/regex; отклоняет критические поля и отсутствие self-pin; проверяет
+  production key не принимает тестовую подпись;
+- Stage6RemoteRulesInstrumentedTest (8): локальный стенд ServerSocket +
+  RulesTransport + временные RSA-ключи: успешное обновление v2→v3 и
+  применение новым экземпляром (перезапуск); 12-часовой лимит и успех после
+  него; same-host redirect; cross-host redirect заблокирован без запроса к
+  evil; rollback/same-version отклонены с сохранением кэша; HTTP500/timeout/
+  too-large/too-many-redirects сохраняют прежнюю копию и не сдвигают
+  last_fetch; bad signature/schema/JSON/critical field/format не сохраняются;
+  write_failed (temp занят каталогом) сохраняет старую копию; неполный .tmp
+  игнорируется; повреждённый кэш откатывает на встроенные и восстанавливается
+  загрузкой; http source отклоняется без сети.
+
+Статические проверки
+--------------------
+- lintDebug: 0 errors, 141 warnings (новых ошибок нет, в т.ч. проверка NewApi
+  по minSdk 24 не выявила использования API > 24).
+- node --check android/app/src/main/assets/tvkeys.js — OK;
+  node --check android/app/src/main/assets/uifilter.js — OK.
+- git diff --check — OK (без вывода).
+- Сравнение исходников чистой temp-сборки с рабочим деревом (android без
+  build/.gradle/.idea/local.properties/keystore.properties): 138 файлов,
+  0 отсутствующих, 0 различающихся (расхождений только в исключённых
+  build/.idea/gradle).
+- Временных отладочных меток в исходниках нет.
+
+Локальный ручной стенд (tools/rules_package_tool.py)
+---------------------------------------------------
+Создавались в /private/tmp/stage6-stand вне репозитория (ключ не включён):
+- package v2 из rules.json с URL https://rules.example/rules-package.json:
+  rulesSha256=004a0027d28091fdcb5fa0627fcd3e954d8fc7a343c04daf404bdfecc8571de1,
+  verify с openssl: OK version=2, rulesBytes=3537;
+- tamper packageVersion: bad signature (rc=5);
+- tamper rulesHex: bad hash (rc=3).
+
+Live и обновление — отдельные протоколы:
+- protocols/site-rules-research.txt;
+- protocols/remote-rules-trust.txt;
+- protocols/upgrade.txt.

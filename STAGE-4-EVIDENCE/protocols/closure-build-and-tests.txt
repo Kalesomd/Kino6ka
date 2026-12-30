@@ -1,0 +1,82 @@
+Закрытие замечаний этапа 4: финальная сборка и результаты проверок
+===================================================================
+Исходная точка: HEAD 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33/10033);
+незакоммиченные изменения этапов 2–4 сохранены. Коммит/push/тег/релиз не выполнялись.
+Временная копия для финальной сборки: /tmp/stage4c-final.qo3Npq/android
+(rsync android/ без build/, .gradle, .kotlin, .idea, keystore.properties,
+local.properties, *.jks, *.keystore).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+         :app:assembleDebugAndroidTest :app:lintDebug
+Результат: BUILD SUCCESSFUL (82 задачи).
+
+Версия: 1.0.33 (versionCode 10033), minSdk 24, targetSdk 36.
+Подпись: CN=Android Debug; SHA-256 сертификата
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6
+(как в исходной сборке этапа 3/4, версия и подпись не менялись).
+Финальный APK (закрытие): SHA-256
+f729f1c8ab79ce3c8138dc3da067220494a1378e3de52b240ac163ed8b35d545,
+размер 7 500 655 Б.
+Финальный androidTest APK (закрытие): SHA-256
+7ffce3222ad8687ece20a6e3339bef732b83f181267be8d58190d30196474e9e,
+размер 693 753 Б.
+(Предыдущий финальный APK этапа 4 34c62852... сохранён в истории отчёта как
+исходный до закрытия замечаний; новый финальный APK — f729f1c8....)
+
+JVM-тесты: 69, 0 failures/errors/skipped. Добавлен 1 тест в
+PlaybackControlRulesTest (6 методов, всего 12 тест-классов):
+nonEpisodicClassificationAndConfirmedFinishedRecord.
+Lint: 0 errors, 131 warnings.
+node --check tvkeys.js — OK; node --check uifilter.js — OK.
+Сверка исходников: android/app/src/{main,test,androidTest} совпадает с временной
+копией финальной сборки (diff -qr без расхождений).
+
+Инструментальные тесты (финальные APK f729f1c8... и test APK 7ffce322...):
+- Stage4C_TV_API31: Android 12 (API 31), google-tv, arm64-v8a, 1920x1080,
+  плотность 320, WebView 91.0.4472.114 — OK (66 tests), 0 failures, 91.512 s.
+- Stage4C_Touch_API30: Android 11 (API 30), google_apis, arm64-v8a, 800x454,
+  плотность 240, WebView 91.0.4472.114 — OK (66 tests), 0 failures, 87.673 s.
+- Stage4C_API28: Android 9 (API 28), google_apis, arm64-v8a, 800x454,
+  плотность 240, WebView 66.0.3359.158 — OK (66 tests), 0 failures, 85.54 s.
+На всех профилях отключены системные анимации (window/transition/animator=0)
+для стабильности Espresso; на API 28 также отключены immersive-confirm и
+screensaver. Состав на каждом профиле:
+DataPreservation 2, Example 1, LegacyResumeImporter 4, LibraryStore 8,
+MainActivityUi 9, MirrorProbe 3, SearchHistoryStore 4, SettingsStore 2,
+Stage3ErrorUi 6, Stage3WebView 5, Stage4Activity 16, Stage4WebView 3,
+WebViewJs 3 — итого 66.
+
+Новые инструментальные тесты Stage4ActivityInstrumentedTest (7):
+- filmSleepTimerEndClearsOnMainEndedAndDuplicateIsIgnored — фильм (films, без
+  серий): таймер «До конца» очищен, badge скрыт, видео ended/paused, прогресс
+  фильма сохранён finished, автоперехода нет; повторный ended и запоздалая
+  доставка mainEnded не снимают новый таймер/не меняют состояние.
+- trailerEndedDoesNotClearFilmSleepTimer — ended трейлера не снимает таймер
+  фильма; ended основного видео снимает.
+- featureLengthDocumentaryWithoutEpisodesClearsEndTimer — полнометражная
+  страница /documentaries/ без активной серии также снимает таймер «До конца».
+- autoNextStopsWhenSaveReturnsNullAndPreservesRecord — resumeEnabled=true:
+  PlaybackTracker вернул null (ended с time=0) через реальный обработчик
+  MainActivity → перехода нет, прежняя запись S01E01 не изменена.
+- autoNextStopsWhenSaveThrowsAndPreservesOldRecord — триггер SQLite
+  RAISE(ABORT) на history: исключение БД → перехода нет, libraryDbErrorShown,
+  старая запись S01E01 (time=100, finished=0) сохранена.
+- autoNextWorksWithoutHistoryWhenResumeDisabled — resumeEnabled=false:
+  переход S01E01→S01E02 выполнен, перевод сохранён, history и cards пусты
+  (включая последующий прогресс S01E02).
+- lateSaveResultOfPreviousEpisodeDoesNotStartTransition — сохранение S01E01
+  заблокировано в libraryExecutor; пользователь переключается на S01E02;
+  после освобождения запоздалый результат не запускает переход.
+
+Stage4WebViewInstrumentedTest (3, без новых методов): в
+mainEndedIsMainOnlyDeduplicatedAndSiteAutoNextIsSuppressed добавлена проверка
+поля episodic=true у mainEnded сериала; прежние проверки стенда (DOM-порядок,
+граница сезона, подавление site autonext, трейлер, sleepStop, translator_changed)
+проходят.
+Примечание по API 28: WebView 66 не поддерживает WebMessageListener; в
+синтетических Activity-тестах используется локальный шим window.tvHost с
+пересылкой сообщений в приватные обработчики MainActivity; production
+origin-guard не менялся, реальный prompt-мост проверен ранее live.
+
+Одноразовые AVD Stage4C_TV_API31 / Stage4C_Touch_API30 / Stage4C_API28
+созданы для закрытия этапа 4 и удалены после прогонов; пользовательские AVD
+не затрагивались.

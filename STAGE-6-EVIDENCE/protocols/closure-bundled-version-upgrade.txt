@@ -1,0 +1,109 @@
+Закрытие этапа 6 — версии правил и обновление с более новыми встроенными
+=========================================================================
+Причина дефекта этапа 6 до закрытия:
+- RemoteRules.loadCached() сравнивал версию кэша только с installed_version
+  из prefs и не учитывал RulesTrust.BUNDLED_RULES_VERSION (версию встроенных
+  правил). После установки APK с более новыми встроенными правилами старый
+  подписанный кэш мог продолжать применяться.
+- При повреждённом/отсутствующем кэше разрешалась перезагрузка той же версии
+  без сверки содержимого: под другим содержимым с той же версией можно было
+  заменить пакет.
+- Замена файла выполнялась до commit installed_version/last_fetch; при сбое
+  commit операция возвращала ошибку, но новый файл мог затем примениться без
+  согласованного состояния.
+
+Принятое единое правило версий (реализовано в RemoteRules.kt):
+- effective bundled floor = max(bundledRulesVersion, RulesTrust.BUNDLED_RULES_VERSION, 1).
+  В production используется RulesTrust.BUNDLED_RULES_VERSION (=1); параметр
+  bundledRulesVersion в конструкторе позволяет инструментально проверить
+  сценарий APK с более новой встроенной версией.
+- Пакет (кэш или новый) применяется только при version > bundledFloor:
+  версия ниже встроенной и равная встроенной не перекрывают встроенные
+  правила. (Для нового пакета: rollback_bundled / not_newer_bundled.)
+- Кэш/новый пакет с version < installed_version отклоняется (rollback);
+  исправный файл кэша при этом не удаляется.
+- Новый пакет с version > installed_version и > bundledFloor принимается.
+- При отсутствующем/повреждённом кэше повторный пакет ровно той же версии
+  installed_version допускается только при совпадении сохранённых в prefs
+  installed_package_sha256 и installed_rules_sha256 с проверенным пакетом;
+  при несовпадении — same_version_mismatch, при отсутствии сохранённых
+  хешей — same_version_unverified. Другое содержимое под той же версией не
+  принимается. При целом кэше та же версия даёт not_newer (проверяется по
+  диску и при прямом fetch без предварительного loadCached); восстановление
+  пишется только если файл кэша отсутствует/повреждён.
+- При обновлении APK с более новой встроенной версией старый кэш не
+  применяется (fallback на встроенные правила); сервер со старой версией
+  получает rollback_bundled без изменения файла/prefs; сервер с версией,
+  равной встроенной, — not_newer_bundled; более новая версия принимается.
+- Исправный кэш не удаляется до подтверждения нового пакета. Запись нового
+  пакета: temp+fsync → резервная копия прежнего файла → commit pending-меток
+  → atomic rename → commit installed_version/installed_*_sha256/last_fetch с
+  удалением pending. При сбое commit после rename файл восстанавливается из
+  резервной копии (или удаляется, если прежнего кэша не было), pending
+  очищается, операция возвращает meta_failed, следующее чтение видит прежнюю
+  версию. При аварийном завершении в окне pending следующий старт откатывает
+  неподтверждённую замену по backup и очищает pending/backup; если откат по
+  backup не удался, loadCached возвращает null (встроенные правила), а fetch —
+  recovery_failed, неподтверждённая копия не применяется. При сбое
+  backup/rename/pending старый файл и активные prefs остаются согласованными.
+
+Инструментальные тесты (Stage6RemoteRulesInstrumentedTest; локальный стенд,
+временные RSA-ключи; всего 12 тестов, в составе финальных 111/111 на touch
+API 30, TV API 31, API 28):
+1) bundledVersionFloorRejectsOldCacheAndServerRollbackThenAcceptsNewer:
+   - APK A (bundledVersion=1): удалённый пакет v2 принят; selected rules
+     содержит фактический маркер "#remote-v2" (а не "#builtin-v1").
+   - APK B (bundledVersion=3), в данных остался кэш v2: loadCached(v2)=null →
+     фактически выбраны встроенные правила "#builtin-v3"; "#remote-v2"
+     отсутствует.
+   - Сервер снова предлагает v2 → Failed("rollback_bundled"); байты файла
+     кэша, installed_version и installed_package_sha256 не изменились;
+     следующее чтение снова выбирает встроенные v3.
+   - Сервер предлагает v3 (равно встроенной) → Failed("not_newer_bundled");
+     встроенные v3 остаются.
+   - Сервер предлагает подписанный v4 → Updated(4); следующий запуск
+     выбирает фактические правила "#remote-v4", маркера "#builtin-v3" нет;
+     installed_version=4, cachedVersion=4.
+2) corruptCacheSameVersionRestoresOnlyWithMatchingAcceptedHashes:
+   - v2 установлен; кэш удалён → loadCached=null; повтор v2 с теми же байтами
+     → Updated(2), файл восстановлен побайтно, применяется "#remote-v2".
+   - кэш снова повреждён; повтор v2 с теми же байтами → Updated(2),
+     применяется "#remote-v2".
+   - кэш снова повреждён; сервер предлагает подписанный v2 с другим
+     содержимым ("#remote-v2-other") → Failed("same_version_mismatch");
+     prefs-хеши не изменились, повреждённый файл не заменён новым
+     содержимым.
+   - удалены сохранённые хеши, повреждённый кэш, повтор v2 → Failed
+     ("same_version_unverified").
+   - После этого v3 принимается Updated(3) и применяется.
+3) metadataCommitFailureAfterFileReplaceRollsBackAndKeepsFailureConsistent:
+   - v2 установлен; v3 загружен, но commitEditor возвращает false на
+     активационном commit после rename (1-й commit pending успешен, 2-й —
+     сбой) → Failed("meta_failed");
+   - файл откатан к точным байтам v2 (backup удалён), installed_version=2,
+     installed_*_sha256 прежние, pending-ключей нет;
+   - новый экземпляр loadCached фактически выбирает v2 ("#remote-v2"),
+     v3 не применён; следующая нормальная попытка принимает v3 и применяет
+     его после перезапуска.
+4) pendingMarkerAfterCrashRollsBackUnconfirmedReplacementOnStartup:
+   - имитация аварийного завершения после rename до активации (pending-ключи,
+     backup v2, target v3): loadCached откатывает target к v2, удаляет
+     backup/pending, выбирает "#remote-v2"; installed_version остаётся 2.
+5) Дополнительно в rollbackToOlderVersionAndSameVersionAreRejectedWhileKeepingCache:
+   прямой fetch того же содержимого v3 при целом кэше без loadCached →
+   Failed("not_newer"); кэш v3 и его фактические правила сохранены; затем
+   v2 → rollback, другое содержимое v3 → not_newer.
+
+Обновление APK поверх принятой сборки этапа 5 (финальный APK закрытия):
+- Stage6C_API28, установлен финальный APK закрытия
+  c02a11d493eaf5bf85a7efaaee2550f1be711f687de46511e296a64af804e009 поверх
+  /private/tmp/stage5c-final.iZbjWG/.../app-debug.apk (SHA-256 35eb3dee...).
+- До обновления данные этапа 5: БД v3, favorites=1, history
+  card:films:id:981 (Дубляж), material_preferences
+  (/films/fiction/981-matrica-1999-latest.html, translator 238/Оригинал
+  (+субтитры), pjs:english/English/en, explicit_off=0), настройки
+  last_mirror, subtitle_scale=125, subtitle_background=dark,
+  quality_preference=720.
+- После установки без очистки и запуска: version=3, favorites=1, history
+  card:films:id:981 (translator=56 Дубляж, time_sec=297) сохранена,
+  material_preferences строка сохранена полностью, все настройки сохранены. Версия/подпись APK не менялись.

@@ -1,0 +1,69 @@
+Закрытие этапа 5 — live-проверка дублирующегося ID озвучки
+=========================================================
+Дата: 2026-12-30. Профиль: Stage5_Touch_API30 (Android 11, WebView
+91.0.4472.114, 800x454). Основное зеркало https://hdrezka-home.tv, гостевая
+сессия без входа; cookie/токены/полная БД в evidence не переносились.
+
+Страница: «Матрица» /films/fiction/981-matrica-1999-latest.html.
+В DOM два разных элемента .b-translator__item с одним data-translator_id=80:
+- «Гоблин» (id=80);
+- «Гоблин (реж. версия)» (id=80).
+Всего 23 перевода. Снимки диалога:
+screenshots/touch-translator-duplicate-80-dialog.png,
+screenshots/touch-translator-duplicate-80-dialog-final.png,
+screenshots/touch-translator-duplicate-80-active-first.png,
+screenshots/touch-translator-duplicate-80-active-second-final.png.
+
+A. Live-сессия на debug-сборке рабочего дерева (исходники совпадают с финальной)
+1) Исходно активен «Дубляж» (56), видео установлено на 120 c, paused=true.
+   В нативном диалоге «Перевод» выбран «Гоблин» (id=80):
+   - активный DOM-элемент: data-translator_id=80, название «Гоблин»;
+   - material_preferences: path=/films/fiction/981-matrica-1999-latest.html,
+     translator_id=80, translator_label=Гоблин;
+   - видео: time=120 c, paused=true, quality=480p.
+2) В нативном диалоге выбран «Гоблин (реж. версия)» (id=80):
+   - активный DOM-элемент: data-translator_id=80,
+     название «Гоблин (реж. версия)» (единственный active);
+   - material_preferences: translator_id=80,
+     translator_label=Гоблин (реж. версия);
+   - видео: time=120 c, paused=true, quality=480p.
+3) Перезагрузка карточки (сайт по умолчанию активирует «Дубляж»):
+   - приложение автоматически применило сохранённую пару 80/«Гоблин (реж.
+     версия)»: активный DOM-элемент — «Гоблин (реж. версия)», id=80;
+   - time=0 c, paused=true (свежая загрузка), quality=480p;
+   - в material_preferences осталась пара 80/Гоблин (реж. версия).
+4) При активном втором варианте установлено 90 c, paused=true, в нативном
+   диалоге выбран «Гоблин» (id=80):
+   - активный DOM-элемент: id=80, название «Гоблин»;
+   - time=90.028 c, paused=true, quality=480p;
+   - после остановки приложения БД подтвердила material_preferences:
+     translator_id=80, translator_label=Гоблин;
+   - повторный запуск приложения оставил активным «Гоблин» (80).
+
+B. Smoke финального APK 35eb3dee... на touch API 30
+- Чистые данные, гостевая «Матрица»: active=Дубляж (56), дубли 80:
+  «Гоблин» и «Гоблин (реж. версия)»; видео установлено на 120 c, paused=true.
+- В нативном диалоге «Перевод» выбран «Гоблин (реж. версия)» (второй элемент
+  с id=80):
+  - активный DOM-элемент: data-translator_id=80,
+    название «Гоблин (реж. версия)»;
+  - time=120 c, paused=true, readyState=4, quality=480p;
+  - material_preferences: path=/films/fiction/981-matrica-1999-latest.html,
+    translator_id=80, translator_label=Гоблин (реж. версия).
+- Повторный запуск приложения (карточка открылась с сохранённой парой):
+  активный DOM-элемент — «Гоблин (реж. версия)», id=80; quality=480p;
+  позиция ~121.3 c (сайт/PlayerJS возобновил воспроизведение с локальной
+  позиции), paused=false.
+- Снимок активного второго варианта в диалоге:
+  screenshots/touch-translator-duplicate-80-active-second-final.png.
+
+Границы:
+- Живая проверка выполнена на «Матрице» (основное зеркало); другие зеркала в
+  гостевой сессии недоступны (см. site-research.txt). Смена зеркала с активным
+  первым вариантом при сохранённом втором, отсутствие сохранённого варианта
+  при наличии другого с тем же ID, отказ сайта переключить элемент и
+  запоздалый ответ после смены страницы подтверждены инструментальными тестами
+  (closure-build-and-tests.txt).
+- Тестовый DOM с двумя элементами data-translator_id=80 и утверждения по
+  активному названию, а не только по ID, проверены в
+  Stage5ActivityInstrumentedTest и Stage5WebViewInstrumentedTest.

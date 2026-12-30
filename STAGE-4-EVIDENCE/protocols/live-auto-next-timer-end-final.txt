@@ -1,0 +1,33 @@
+Живые проверки на финальном APK 34c62852... (touch API 30)
+=========================================================
+Устройство: Stage4_Touch_API30 (800x454, Android 11, WebView 91), гостевая сессия,
+тестовые данные без аккаунта/cookie.
+Сборка: финальный APK SHA-256 34c628524bae4d8ab7b9476fe03ac376397e28f9026c6ad796ca633cb5818baa.
+
+A. Автопереход S01E01 → S01E02 (живой сайт, финальный APK):
+Начальное состояние: настройки start_destination=last_page, last_route=/series/thriller/646-vo-vse-tyazhkie-2008-latest.html,
+auto_next_episode=true (тестовые prefs); страница «Во все тяжкие», активна S01E01 (перевод TVShows),
+window.__tvSiteAutoNextBlocked=true, snapshot.nextEpisode={season:1,episode:2,kind:episode}.
+Действия: play, seek к концу S01E01 (duration 3486.5 c), ожидание завершения.
+Фактический результат: ровно один переход — активная серия S01E02 (season_id=1, episode_id=2),
+активный перевод TVShows, overlay #play-next-episode отсутствует, видео S01E02 playing
+(paused=false, readyState=4); в history S01E01 сохранена finished=1 time=3486 duration=3486;
+URL не менялся. Повторного/двойного перехода не было.
+Ожидание: один переход, перевод сохранён, финальный прогресс сохранён — соответствует.
+
+B. Таймер «До конца фильма/серии» (живой сайт, финальный APK, touch UI):
+Начальное состояние: та же карточка, auto_next_episode=true; таймер выключен.
+Действия: открыть нативное меню → «Плеер» → «Таймер сна» → «До конца фильма/серии»
+(через касания; подтверждено prefs sleep_timer_mode=end, sleep_timer_path=/series/...);
+запустить S01E02 seek к концу (duration 2892.95 c), дождаться ended.
+Фактический результат: показан badge «Таймер: до конца» и сообщение «Таймер сна: до конца
+фильма/серии»; после ended — активная серия осталась S01E02 (S01E03 не открыта),
+overlay=false, видео paused=true ended=true, сообщение «Таймер сна: просмотр завершён»;
+prefs таймера очищены (режим/путь/дедлайн отсутствуют), auto_next_episode остался true.
+Снимки: screenshots/touch-timer-end-badge-final.png, screenshots/touch-timer-end-after-final.png.
+Ожидание: таймер имеет приоритет над автопереходом, видео остановлено, следующая серия не
+открыта, таймер снят — соответствует.
+
+C. DOM последнего сезона (живой сайт, финальный APK):
+63 элемента .b-simple_episode__item; последний — «Special» season_id=5 episode_id=17 в
+#simple-episodes-list-5, nextElementSibling отсутствует; следующий цели нет (не угадывается).

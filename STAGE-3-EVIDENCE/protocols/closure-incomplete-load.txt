@@ -1,0 +1,17 @@
+Исправление незавершённой загрузки поиска/каталога (FR-17)
+=======================================================
+Сборка: финальный APK SHA-256 73875894... (Android TV API 31 + touch API 30 + API 28).
+Проблема: по истечении LOADING_VERIFY_MAX_ATTEMPTS для search_loading/catalog_loading вызывался markPageVerifiedOk(), и пользователь не видел ошибки при странице без карточек и без маркера пустой выдачи.
+
+Изменение:
+- PageErrorKind.INCOMPLETE_LOAD + строка error_incomplete_load: «Страница не завершила загрузку: результаты или каталог не появились.»;
+- verifyPageAfterLoad() после LOADING_VERIFY_MAX_ATTEMPTS=3 (интервал 700 мс, проверки на t≈0/700/1400/2100 мс) вызывает onPageErrorClassified(INCOMPLETE_LOAD, safeTarget, url) вместо markPageVerifiedOk();
+- safeTarget = проверенный allowed URL с query/фильтрами/страницей, сохраняется в failedTargetUrl; показывается error_view с кнопками «Повторить»/«Назад»/«Выбрать зеркало», контекстными текстами («Поиск… Запрос сохранён…», «Каталог… Фильтры сохранены…»);
+- INCOMPLETE_LOAD не входит в isRetryableForAutoSwitch → нет автоматической смены зеркал; повторы ограничены 3 проверками классификатора; «Повторить» открывает сохранённую цель;
+- успешная страница (карточки), подтверждённая пустая выдача и проверочная страница по-прежнему обрабатываются отдельными ветками; появление карточек/маркера пустой выдачи на любой из 3 проверок до дедлайна даёт успех/пустую выдачу, а не ошибку.
+
+Автотесты (прошли на TV/touch/API28):
+- Stage3ErrorUiInstrumentedTest.foreverLoadingSearchAndCatalogShowErrorAndRetryExactTarget — синтетические документы поиска `/search/?...q=%D0%BC%D0%B0%D1%82%D1%80%D0%B8%D1%86%D0%B0` и каталога `/series/best/action/2024/page/2/` без карточек и маркера пустой выдачи; включён MIRROR_AUTO_STARTUP и вызван beginStartup(); проверено: через ограниченное время видна ошибка «не завершила загрузку», контекст «Поиск»/«Каталог», кнопки, failedTargetUrl/currentPageUrl равны цели, автосмена не сработала (страница осталась целевой); «Повторить» открывает именно цель с query/фильтрами/страницей;
+- Stage3ErrorUiInstrumentedTest.lateCardsAndLateEmptyResultWithinDeadlineResolveWithoutError — при поздней вставке карточки в поиск на t≈250 мс (до первой повторной проверки) ошибка не показывается, pageHadError=false, error/empty скрыты; при поздней вставке текста «Ничего не можем найти…» в каталог до дедлайна показывается подтверждённая пустая выдача с фильтрами «Сериалы · 2024» и без ошибки; после ожидания ошибка не появляется;
+- Stage3WebViewInstrumentedTest.classifyPageReturnsLoadingForSearchAndCatalogUntilMarkersAppear — JS-классификатор возвращает search_loading/catalog_loading без карточек и маркеров, затем search_results/catalog_empty после их появления;
+- SearchHistoryRulesTest: PageErrorClassifier.isRetryableForAutoSwitch(INCOMPLETE_LOAD) == false, BROWSER_CHECK == false.

@@ -1,0 +1,124 @@
+Исправление T122 — откат первого обновления правил
+=================================================
+Причина дефекта:
+- В `RemoteRules.writeAndActivate()` при отказе активационного `prefs.commit()`
+  после замены файла и отсутствии резервной копии (первое обновление)
+  результат `runCatching { file.delete() }` игнорировался, `restored`
+  считался `true`, pending очищался, операция возвращала `meta_failed`.
+  Неподтверждённый файл мог остаться на диске и примениться при следующем
+  запуске.
+- В `RemoteRules.recoverPendingOnStartup()` при pending-метке и отсутствии
+  `.bak` удаление неподтверждённого файла также не проверялось: при отказе
+  или исключении pending очищался, а файл мог быть загружен как проверенный
+  кэш.
+- Путь с резервной копией уже возвращал `false` при неудачном восстановлении;
+  он сохранён и дополнительно защищён чтением pending-target.
+
+Изменения в `android/app/src/main/java/io/github/kalesomd/hdrezka/RemoteRules.kt`:
+- Добавлена минимальная точка подмены файловой операции
+  `deleteTargetFile: (File) -> Boolean` (по умолчанию `File.delete()`).
+- Добавлен `deleteUnconfirmedTarget()`: возвращает `true` только если файл
+  изначально отсутствует/успешно удалён, `delete` вернул `true`, исключения
+  не было и файл фактически отсутствует после операции.
+- При отказе активационного commit без `.bak`: если удаление не подтверждено
+  (`false`/исключение/файл остался) — `pending` не очищается, операция
+  возвращает `Failed("meta_failed")`, откат можно повторить на следующем
+  запуске.
+- `recoverPendingOnStartup()`: при pending и отсутствии `.bak` удаление
+  подтверждается тем же способом; при неудаче возвращает `false`, `pending`
+  и backup не очищаются, `loadCached` возвращает `null` (встроенные правила),
+  `fetchCore` — `Failed("recovery_failed")` без сетевого запроса. Если файл
+  уже отсутствует или удалён успешно — pending/backup очищаются, работа
+  продолжается штатно. При наличии `.bak` сохранён откат из резервной копии;
+  при его сбое также возвращается `false` и применяются встроенные правила.
+- Нечитаемый существующий pending-target также не очищает pending и не
+  применяется.
+
+Новые инструментальные сценарии (`Stage6RemoteRulesInstrumentedTest`, всего
+17 тестов; добавлено 5 методов):
+1. `firstUpdateActivationCommitFailureDeleteSuccessClearsPendingAndUsesBuiltin` —
+   первое обновление без старого кэша, сбой активационного commit, удаление
+   успешно: `Failed("meta_failed")`; файла нет, pending-ключи очищены,
+   backup отсутствует, installed_version=0, last_fetch=0; следующий
+   `loadCached` возвращает `null` и фактически выбраны встроенные правила
+   (assertSame bundled, удалённого маркера нет).
+2. `firstUpdateActivationCommitFailureDeleteFailureKeepsPendingAndBlocksCacheAndFetch` —
+   то же для трёх видов отказа удаления: `delete` вернул `false`, выбросил
+   `IOException`, вернул `true` но файл остался. В каждом: `Failed("meta_failed")`;
+   файл физически остаётся с точными байтами; `pending_package_sha256` и
+   `pending_version` сохранены; installed_version=0; следующий `loadCached`
+   возвращает `null` и встроенные правила; последующая загрузка v3 возвращает
+   `Failed("recovery_failed")`, не делает сетевого запроса, файл и pending не
+   меняются.
+3. `pendingDeleteFailureRecoversOnLaterLaunchThenAcceptsNewUpdate` — после
+   отказа удаления следующий запуск с доступным удалением удаляет файл,
+   очищает pending, выбирает встроенные правила; затем новое подписанное
+   обновление v3 → `Updated(3)` и применяется после перезапуска.
+4. `pendingCrashWithoutBackupDeletesOnStartupWhenPossible` — аварийное
+   завершение после замены файла до активации, без старого кэша/backup,
+   pending+target v2: `loadCached` возвращает `null`, удаляет файл, очищает
+   pending, выбирает встроенные правила.
+5. `pendingCrashWithoutBackupKeepsPendingWhenDeletionFails` — тот же случай,
+   удаление не удалось: `loadCached` возвращает `null` и встроенные правила,
+   файл и pending сохранены, installed_version=0; новая загрузка v3 не
+   обходит восстановление (`recovery_failed` без сетевого запроса).
+6. Регрессия с прежним кэшем сохранена:
+   `metadataCommitFailureAfterFileReplaceRollsBackAndKeepsFailureConsistent`
+   (откат к точным байтам v2, installed_version=2, prefs/pending согласованы,
+   фактически выбраны правила `#remote-v2`) и
+   `pendingMarkerAfterCrashRollsBackUnconfirmedReplacementOnStartup` (откат
+   по `.bak` к v2).
+
+Финальная чистая temp-сборка исправления T122:
+- каталог `/private/tmp/stage6t122-final.oJkDDB/android` (без .git, build,
+  .gradle, .kotlin, .idea, keystore.properties, local.properties, *.iml);
+- команда: `./gradlew :app:testDebugUnitTest :app:assembleDebug
+  :app:assembleDebugAndroidTest :app:lintDebug --console=plain` —
+  BUILD SUCCESSFUL in 41s (82 задачи);
+- app-debug.apk SHA-256
+  `78879e867fb8238b93b07880fd080825cce7b4afa1ef2cf93c891ec989f66131`,
+  7 590 023 Б;
+- app-debug-androidTest.apk SHA-256
+  `7360ba1266a3a9efe97ca7c37103d58b5cf223588d41101d238e0f565b57e4b3`,
+  763 620 Б;
+- версия 1.0.33/10033, minSdk 24, targetSdk 36; V2 Signer CN=Android Debug,
+  certificate SHA-256
+  78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6;
+- JVM: 87 / 0 failures / 0 errors / 0 skipped;
+- инструментальные: 116 / 116 на каждом профиле — touch API 30 (202.113 с),
+  TV API 31 (166.619 с), API 28 (135.938 с); 105 прежних тестов этапа 6 и
+  этапов 1–5 сохранены, добавлены 5 методов T122;
+- lintDebug: 0 errors, 139 warnings; `node --check` tvkeys.js/uifilter.js и
+  `git diff --check` — OK; исходники temp-сборки и дерева (android без
+  исключённых каталогов/файлов): 141 файл, 0 различий;
+- одноразовые AVD `Stage6T122_*` удалены после прогонов, пользовательские
+  AVD не тронуты.
+
+Обновление APK поверх этапа 5 (эмулятор API 28, без очистки данных):
+- финальный APK `78879e86...` установлен поверх принятой сборки этапа 5
+  `35eb3dee...` (SHA-256
+  `35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb`) →
+  Success; после запуска и остановки: user_version=3, favorites=1,
+  history card:films:id:981 (translator=56 Дубляж, time_sec=297),
+  material_preferences (238/Оригинал (+субтитры), pjs:english/English/en,
+  explicit_off=0), hdrezka_settings (last_mirror, subtitle_scale=125,
+  subtitle_background=dark, quality_preference=720) сохранены; версия и
+  подпись не менялись.
+
+Проверка совместимости перед деплоем (релиз не выпускался):
+- текущий `android/app/build.gradle.kts`: versionCode=10033, versionName=1.0.33
+  — не выше установленной версии 1.0.33/10033; для штатного обновления
+  требуется корректное повышение версии (Updater отклоняет archiveCode <=
+  BuildConfig.VERSION_CODE, а также требует совпадения подписи). Версия и
+  подпись в этом задании не менялись.
+- существующий локальный release-артефакт 1.0.33 имеет сертификат
+  SHA-256 c74a133fad440b814102f83ad4b57bff02c4ad95014697583b97f4fdcfd52caa,
+  совпадающий с текущим release-сертификатом; старые HDrezka-TV-1.0.0.apk и
+  HDrezka-TV-1.0.1.apk подписаны другим сертификатом
+  2aa6d6f7df8426ffd2497f628e51793179ccd7d91e80fe7c4911760a7e3be7c1
+  (обновление поверх них без смены подписи невозможно).
+- фактическую подпись установленного на целевых устройствах приложения
+  сверить нельзя (реальных устройств нет); вместе с отсутствием повышения
+  версии выпуск для деплоя помечен **BLOCKED** до отдельного повышения версии
+  и сверки сертификата установленного приложения. Подпись молча не менялась.
+- реальные устройства не тестировались; T126 остаётся **не пройденным**.

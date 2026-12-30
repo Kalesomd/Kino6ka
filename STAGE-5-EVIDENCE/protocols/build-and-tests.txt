@@ -1,0 +1,105 @@
+Этап 5 — чистая сборка, тесты и проверки
+=========================================
+Исходная точка: HEAD 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33/10033),
+незакоммиченное рабочее дерево этапов 2–5 (commit/push/тег/релиз не выполнялись).
+Версия и подпись не менялись: versionCode 10033, versionName 1.0.33, minSdk 24,
+targetSdk 36, debug-сертификат
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+
+Финальная чистая сборка в temp-копии
+------------------------------------
+Каталог сборки: /private/tmp/stage5-final.SvvZLz/android (создан копированием
+рабочего дерева без .git, build, .gradle, .kotlin, .idea, keystore.properties,
+local.properties, *.iml).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+  :app:assembleDebugAndroidTest :app:lintDebug --console=plain
+Результат: BUILD SUCCESSFUL in 25s (82 задачи, все выполнены).
+Лог: /tmp/stage5-final-build-tests.log (временный, в evidence не входит).
+
+Артефакты:
+- app-debug.apk: SHA-256
+  23806ab73a321a58e7e7f8c42c430a72b816e8858645c8a7ba3103538d8d0c8d,
+  7 565 843 Б;
+- app-debug-androidTest.apk: SHA-256
+  fa05489515ef754908cd10d4fb2016178650e6566272904cfe8d119cda99db13,
+  718 489 Б.
+
+JVM-тесты: 74 / 0 failures / 0 errors / 0 skipped (13 XML-файлов результатов).
+Добавлено 5 JVM-тестов в PlaybackPreferenceRulesTest (качество/санитизация,
+выбор exact/fallback/best/unknown, приоритет субтитров и отсутствующие дорожки,
+стили обоих слоёв и санитизация, санитизация material preferences).
+Исходный baseline: 69 JVM, 66/66 инструментальных × 3 профиля
+(protocols/baseline.txt).
+
+Инструментальные тесты финального APK (85 тестов на каждом профиле)
+-------------------------------------------------------------------
+Установлены app-debug.apk и app-debug-androidTest.apk из чистой temp-сборки,
+данные приложения предварительно очищены; запуск:
+am instrument -w -r io.github.kalesomd.hdrezka.test/androidx.test.runner.AndroidJUnitRunner
+- Stage5_Touch_API30 (Android 11, WebView 91.0.4472.114, 800x454):
+  OK (85 tests), 123.17 с, 0 failures/errors;
+- Stage5_TV_API31 (Android TV 12, WebView 91.0.4472.114, 1920x1080):
+  OK (85 tests), 123.156 с, 0 failures/errors;
+- Stage5_API28 (Android 9, WebView 66.0.3359.158, 800x454):
+  OK (85 tests), 117.657 с, 0 failures/errors.
+Логи: /tmp/stage5-final-instr-{touch,tv,api28}.log (временные).
+Прирост к baseline: +19 инструментальных тестов —
+  Stage5WebViewInstrumentedTest (7),
+  Stage5ActivityInstrumentedTest (8),
+  MaterialPreferenceStoreInstrumentedTest (2: миграция v2→v3 и лимит/LRU 200),
+  SettingsStoreInstrumentedTest (+1: качество/субтитры по умолчанию/санитизация),
+  MainActivityUiTest (+1: доступность и изменение новых строк настроек).
+Остальные 66 — регрессия этапов 1–4 (таймер, автопереход, история, поиск,
+зеркала, ошибки, очередь, восстановление и т.д.), все прошли.
+
+Статические проверки
+--------------------
+- lintDebug: 0 errors, 140 warnings (в основном UseKtx/UnusedResources/иконки;
+  новых ошибок нет).
+- node --check android/app/src/main/assets/tvkeys.js — OK;
+  node --check android/app/src/main/assets/uifilter.js — OK.
+- git diff --check — OK (без вывода).
+- Временные отладочные метки/логи (Stage5Dbg, __s5Debug и др.) в исходниках
+  отсутствуют.
+
+Что именно проверяют новые тесты (кратко)
+-----------------------------------------
+JVM PlaybackPreferenceRulesTest:
+- QualityRules: sanitize/levels, exact, nearest <=, minimum, best без premium,
+  unknown/Ultra/empty/unsupported → KEEP_SITE и сообщение;
+- SubtitleRules: приоритет autoApply→explicitOff→savedTrack→defaultLanguage→site,
+  отсутствие сохранённой дорожки/языка, запрет подмены по номеру;
+- SubtitleStyleRules: 75/100/125/150, фоны site/dark/light/none, layerFontPx;
+- MaterialPreferenceRules: канонический путь, санитизация id/label/language.
+
+Stage5WebViewInstrumentedTest (7):
+- playerInfo отдаёт реальные options/translators/qualities/субтитры;
+- смена качества подтверждает состояние и сохраняет time/pause/episode/translator;
+- смена перевода подтверждает позицию и отклоняет отсутствующий;
+- меню субтитров перечисляет все дорожки, off очищает DOM-слой и отключает
+  нативную дорожку, native выбирается по id, не по номеру;
+- DOM-fallback списка субтитров без API-геттеров и пустой список без ложных строк;
+- стили video::cue + #pjs_cdnplayer_subtitle (и span), не задевают другие
+  элементы плеера, переживают пересоздание слоя и fullscreenchange;
+- отмена/устаревший ответ качества, неподдерживаемый формат → выбор сайта.
+
+Stage5ActivityInstrumentedTest (8):
+- предпочтение качества применяется один раз после списка и сохраняет паузу;
+- ручной выбор качества подтверждает фактическое состояние и не меняет настройку;
+- озвучка сохраняется по каноническому пути и применяется на другом зеркале;
+- отсутствующая озвучка оставляет выбор сайта и не двигает позицию;
+- выбор субтитров/off сохраняется, off убирает оба слоя, применяется на зеркале;
+- язык по умолчанию, автоприменение и ручной выбор при выключенном автоприменении;
+- применение предпочтений после подтверждения новой серии (identity confirmed);
+- стили из настроек применяются к cue и DOM-слою.
+
+T40/T53/T110:
+- T40: нативные textTracks проверены в WebView/Activity-тестах (выбор по
+  устойчивому id, отключение при off, video::cue и computed DOM-слоя); на живом
+  сайте video.textTracks.length=0, поэтому live-часть T40 ограничена DOM-слоем
+  и правилом video::cue (см. live.txt).
+- T53: live-часть — «Продолжить» Матрица с 42:10, откат 3 c → 42:07.91,
+  перевод/качество/субтитры восстановлены (live.txt); полный T53 остаётся
+  частично подтверждённым, как и в этапе 4.
+- T110: все 66 прежних инструментальных тестов и JVM-регрессия прошли;
+  обновление поверх принятой сборки этапа 4 — protocols/upgrade.txt.

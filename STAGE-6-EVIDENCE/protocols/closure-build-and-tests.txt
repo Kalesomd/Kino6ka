@@ -1,0 +1,104 @@
+Закрытие этапа 6 — чистая сборка, тесты и хеши
+=============================================
+Исходная точка: HEAD 028411883fab8aa7c16ee73fa84914317d55e2ba, 1.0.33/10033.
+Предыдущая сборка этапа 6 (до закрытия):
+f7aa3931024e56681c7857f96b133d2a40ec4e1a9d59fa8af2182fe73483006d
+(7 586 067 Б), androidTest 8674acca...; 87 JVM, 105/105 × 3 профиля.
+Предыдущая принятая сборка этапа 5:
+35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb.
+
+Финальная чистая temp-сборка закрытия
+------------------------------------
+Каталог: /private/tmp/stage6c2-final.09iX85/android (без .git, build, .gradle,
+.kotlin, .idea, keystore.properties, local.properties, *.iml).
+Команда: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+  :app:assembleDebugAndroidTest :app:lintDebug --console=plain
+Результат: BUILD SUCCESSFUL in 36s (82 задачи, все выполнены).
+Лог: /tmp/stage6c2-final-build.log (временный).
+
+Артефакты:
+- app-debug.apk: SHA-256
+  c02a11d493eaf5bf85a7efaaee2550f1be711f687de46511e296a64af804e009,
+  7 589 587 Б;
+- app-debug-androidTest.apk: SHA-256
+  b097a8772b8b1e2ea337a9ea8f13eaaaacff489d1de62360aa5eba25fc9c63a8,
+  758 364 Б.
+Версия: 1.0.33 / 10033, minSdk 24, targetSdk 36; V2 Signer CN=Android Debug,
+certificate SHA-256
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6
+(версия/подпись не менялись).
+
+JVM-тесты: 87 / 0 failures / 0 errors / 0 skipped.
+
+Инструментальные тесты финального APK: 111 / 0 failures на каждом профиле
+(Stage6C_Touch_API30 — 148.242 с, Stage6C_TV_API31 — 170.606 с,
+Stage6C_API28 — 132.491 с; логи /tmp/stage6c2-final-instr-{touch,tv,api28}.log).
+Все 105 прежних тестов этапа 6 и этапов 1–5 сохранены; добавлено 6 тестов
+закрытия:
+- Stage6RemoteRulesInstrumentedTest (всего 12, из них 4 новых метода и
+  дополнительные проверки в существующих):
+  • bundledVersionFloorRejectsOldCacheAndServerRollbackThenAcceptsNewer:
+    APK A (встроенная версия 1) принимает удалённый пакет v2 и применяет
+    фактические правила "#remote-v2" (маркера "#builtin-v1" нет);
+    APK B (встроенная версия 3) с оставшимся кэшем v2 применяет встроенные
+    правила "#builtin-v3" (маркера "#remote-v2" нет); сервер с v2 →
+    Failed("rollback_bundled") без изменения байтов файла кэша,
+    installed_version и installed_package_sha256; сервер с v3 (равно
+    встроенной) → Failed("not_newer_bundled"); сервер с подписанным v4 →
+    Updated(4), следующий запуск выбирает фактические правила "#remote-v4"
+    (маркера "#builtin-v3" нет), installed_version=4, cachedVersion=4;
+  • corruptCacheSameVersionRestoresOnlyWithMatchingAcceptedHashes:
+    v2 установлен; удалённый/отсутствующий кэш + повтор v2 с теми же
+    байтами → Updated(2), файл восстановлен побайтно, применяется
+    "#remote-v2"; повреждённый кэш + те же байты → то же восстановление;
+    повреждённый кэш + другое подписанное содержимое под v2
+    ("#remote-v2-other") → Failed("same_version_mismatch"), prefs-хеши не
+    изменились, повреждённый файл не заменён новым содержимым; без
+    сохранённых хешей → Failed("same_version_unverified"); затем v3
+    принимается Updated(3) и применяется;
+  • metadataCommitFailureAfterFileReplaceRollsBackAndKeepsFailureConsistent:
+    v2 установлен; v3 загружен, commitEditor возвращает false на
+    активационном commit после rename (pending успешен) →
+    Failed("meta_failed"); файл откатан к точным байтам v2, backup удалён,
+    installed_version=2, installed_*_sha256 прежние, pending-ключей нет;
+    следующий loadCached фактически выбирает v2 ("#remote-v2"); следующая
+    нормальная попытка принимает v3 и применяет его после перезапуска;
+  • pendingMarkerAfterCrashRollsBackUnconfirmedReplacementOnStartup:
+    имитация аварийного завершения после rename до активации (pending, backup
+    v2, target v3): loadCached откатывает target к v2, удаляет backup/pending,
+    выбирает "#remote-v2"; installed_version остаётся 2;
+  • в rollbackToOlderVersionAndSameVersionAreRejectedWhileKeepingCache
+    добавлена проверка прямого fetch той же версии при целом кэше без
+    предварительного loadCached → Failed("not_newer") (единое правило не
+    зависит от памяти экземпляра);
+- Stage6WorkingKeyInstrumentedTest (+2):
+  • пакет v2, подписанный рабочим ключом (штатный RulesPackageVerifier() с
+    публичным ключом RulesTrust, без подмены тестовым ключом):
+    RulesPackageVerifier() → Ok, RemoteRules → Updated(2), после перезапуска
+    фактически применён маркер "#working-key-marker";
+  • подписанный рабочий критический пакет v3 (allowedHosts += evil.example) →
+    critical_field:allowedHosts; подмена байта rulesHex и подмена
+    packageVersion 2→3 без переподписи → bad_signature_or_hash (verifier и
+    RemoteRules); кэш v2 сохранён.
+Остальные 105 тестов включают Stage6RulesPackageInstrumentedTest (5),
+Stage6RemoteRules старые 8, Stage5*, Stage4*, Stage3*, WebViewJs, UI и др.
+
+Статические проверки
+--------------------
+- lintDebug: 0 errors, 139 warnings.
+- node --check tvkeys.js и uifilter.js — OK; git diff --check — OK.
+- Сравнение исходников чистой temp-сборки и рабочего дерева (android без
+  build/.gradle/.kotlin/.idea/local.properties/keystore.properties/*.iml):
+  141 файл, 0 отсутствующих, 0 лишних, 0 различающихся.
+- Временных отладочных меток в рабочем дереве нет.
+
+Одноразовый эмулятор API 24
+---------------------------
+В установленном Android SDK доступны system-images только API 28/30/31/37;
+одноразового AVD API 24 получить нельзя без загрузки нового образа.
+Запуск на API 24 не выполнялся — minSdk 24 остаётся **не проверенным
+запуском на API 24** (lint/API 28 не выдаются за такой прогон).
+
+Связанные протоколы: closure-working-key.txt,
+closure-bundled-version-upgrade.txt (правило версий, тесты и upgrade),
+upgrade.txt (APK поверх этапа 5).

@@ -1,0 +1,35 @@
+Этап 4 — исходное состояние до изменений
+========================================
+Дата: 2026-12-30.
+HEAD: 028411883fab8aa7c16ee73fa84914317d55e2ba (1.0.33 / 10033); изменения этапов 2–3 и closure остаются незакоммиченными (git status --short — рабочее дерево грязное, как после этапа 3).
+Базовая сборка этапа 3 (закрытие): /tmp/stage3-closure-final2.xbqWw2/android/app/build/outputs/apk/debug/app-debug.apk
+APK SHA-256: 73875894237c79e1b62151170c2396220f0b6a7d12709ba418170bdca214fd16 (7 464 143 Б)
+androidTest APK SHA-256: d577185060022ef53227724244883821d7672f08220822bdf9350227d57df6c7 (667 153 Б)
+Версия: 1.0.33 / 10033, minSdk 24, targetSdk 36, debug-подпись CN=Android Debug,
+SHA-256 сертификата 78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+JVM-тесты (testDebugUnitTest): 63, 0 failures/errors/skipped (11 XML-отчётов в базовой сборке).
+Инструментальные тесты (этап 3 closure, тот же APK): 45/45 на Stage3C_TV_API31, Stage3C_Touch_API30, Stage3C_API28
+(состав: DataPreservation 2, Example 1, LegacyResumeImporter 4, LibraryStore 8, MainActivityUi 8,
+MirrorProbe 3, SearchHistoryStore 4, SettingsStore 1, Stage3ErrorUi 6, Stage3WebView 5, WebViewJs 3).
+Lint (lintDebug): 0 errors, 126 warnings.
+node --check tvkeys.js / uifilter.js — OK в базовой сборке этапа 3.
+
+Исходная проверка сайта (baseline APK, одноразовый AVD Stage4_Touch_API30, WebView 91, живой сайт, гостевая сессия):
+- Страница сериала «Во все тяжкие» /series/thriller/646-vo-vse-tyazhkie-2008-latest.html:
+  сезоны .b-simple_season__item (data-tab_id 1..5), серии .b-simple_episode__item[data-season_id][data-episode_id]
+  сгруппированы в отдельные UL #simple-episodes-list-1..5 (63 серии для перевода TVShows, 62 для Дубляж);
+  активные — .active, у переключателей встречаются и <a>, и <li> (tvkeys преобразует <a> в span для AJAX-обработчика сайта).
+- Встроенный скрипт сайта (script.673.js): initCDNSeriesEvents(... player_info.autoswitch=1);
+  prepareNextEpisode() при finish берёт .next('.b-simple_episode__item') внутри текущего сезона, показывает
+  #play-next-episode с 10-секундным обратным отсчётом и вызывает sof.tv.playNextEpisode(). В конце сезона
+  .next() возвращает null (через границу сезона сайт сам не переходит).
+- Живой baseline-прогон S01E01: после ended (~t=7.3 c от seek) сайт через ~11.8 c сам переключил активную
+  серию на S01E02, пересоздал поток, URL не изменился. Это подтверждает необходимость подавлять собственный
+  автопереход сайта, чтобы не было двойного перехода.
+- Ручной клик по S01E04 во время воспроизведения S01E01: сайт переключил активную серию, сохранил перевод,
+  новый поток загрузился на паузе (paused=true, currentTime=0); URL не изменился.
+- Трейлер: .b-sidelinks__link.show-trailer открывает YouTube iframe (отдельный документ) — события ended
+  iframe не всплывают в основной документ; реклама (franecki.net) блокируется AdBlocker приложения.
+- HOME: при уходе в фон WebView ставит видео на паузу (paused=true, visibilityState=hidden); при возврате
+  приложение/WebView возобновляет воспроизведение (paused=false, currentTime продолжился). Это важно для
+  применения истёкшего таймера после возврата из фона.

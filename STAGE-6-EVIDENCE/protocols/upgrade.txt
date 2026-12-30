@@ -1,0 +1,68 @@
+Этап 6 — обновление APK поверх принятой сборки этапа 5
+=====================================================
+Профиль: Stage6_API28 (Android 9, WebView 66.0.3359.158, 800x454).
+Пакет: io.github.kalesomd.hdrezka, 1.0.33 / 10033, одинаковый debug-сертификат
+78b334dc8612d3956416499986d87b0931c9eb55b06bf4f53b75bb925db553f6.
+
+Исходная сборка этапа 5:
+- /private/tmp/stage5c-final.iZbjWG/android/app/build/outputs/apk/debug/app-debug.apk,
+  SHA-256 35eb3deee7fb700e6785a1204f7cd6d794e616ce3cf2762bdbdd0412db4c6acb,
+  7 570 239 Б.
+Финальная сборка этапа 6:
+- /private/tmp/stage6-final.Lj9DaQ/android/app/build/outputs/apk/debug/app-debug.apk,
+  SHA-256 f7aa3931024e56681c7857f96b133d2a40ec4e1a9d59fa8af2182fe73483006d,
+  7 586 067 Б.
+
+Подготовка данных в сборке этапа 5 (гость, чистые данные):
+- установлена сборка этапа 5, очищены данные, открыта «Матрица»
+  /films/fiction/981-matrica-1999-latest.html;
+- нажата кнопка «В избранное» (favorites=1);
+- установлена позиция 300 c и отправлен прогресс (history:
+  card:films:id:981, translator=56 Дубляж, time_sec≈300);
+- в хранилище этапа 5 дополнительно размещены тестовые данные для проверки
+  сохранения: material_preferences (path=/films/fiction/981-matrica-1999-latest.html,
+  translator_id=238, translator_label=Оригинал (+субтитры), subtitle_id=pjs:english,
+  subtitle_label=English, subtitle_language=en, subtitle_explicit_off=0) и
+  hdrezka_settings: last_mirror=https://hdrezka-home.tv, subtitle_scale=125,
+  subtitle_background=dark, quality_preference=720. (Заполнение material/
+  settings выполнено в файле данных stage5-приложения вне UI; проверяется
+  именно сохранность данных при обновлении APK.)
+
+Обновление:
+- adb install -r -t <финальный app-debug.apk> → Success (данные не очищались);
+- запуск MainActivity этапа 6, ожидание загрузки, остановка.
+
+Факт после обновления (БД скопирована с -wal/-shm):
+- user_version=3; таблицы: android_metadata, cards, favorite_categories,
+  favorites, history, material_preferences, meta, search_history,
+  sqlite_sequence;
+- favorites=1 (сохранено);
+- history: card:films:id:981, translator=238 (применено сохранённое
+  предпочтение), translator_name=Оригинал (+субтитры), time_sec=294
+  (строка сохранена; позиция изменилась на 6 c при обычном сохранении
+  прогресса после запуска, не потеряна);
+- material_preferences: строка path=/films/fiction/981-matrica-1999-latest.html,
+  translator_id=238, translator_label=Оригинал (+субтитры), subtitle_id=pjs:english,
+  subtitle_label=English, subtitle_language=en, subtitle_explicit_off=0 —
+  сохранена полностью;
+- SharedPreferences hdrezka_settings: last_mirror, subtitle_scale=125,
+  subtitle_background=dark, quality_preference=720 — сохранены.
+
+Вывод: обновление APK этапа 6 поверх принятой сборки этапа 5 проходит без
+потери библиотеки, истории, настроек и предпочтений материалов; версия/подпись
+APK не менялись. Старый формат неподписанного кэша правил (если присутствует)
+новым RemoteRules отвергается с откатом на встроенные правила и не мешает
+запуску (проверено тестами повреждённого кэша).
+
+Дополнение закрытия этапа 6 (финальный APK c02a11d4...):
+- На Stage6C_API28 поверх принятой сборки этапа 5 35eb3dee... установлен
+  финальный APK закрытия
+  c02a11d493eaf5bf85a7efaaee2550f1be711f687de46511e296a64af804e009
+  (7 589 587 Б) без очистки данных, с тестовыми данными этапа 5 (БД v3:
+  favorites=1, history card:films:id:981, material_preferences
+  238/Оригинал (+субтитры), pjs:english/English/en, explicit_off=0;
+  hdrezka_settings: last_mirror, subtitle_scale=125, subtitle_background=dark,
+  quality_preference=720) → Success, запуск и остановка.
+- После обновления: user_version=3; favorites=1; history
+  card:films:id:981 сохранена (translator=56 Дубляж, time_sec=297);
+  material_preferences строка сохранена полностью; все настройки сохранены. Версия/подпись не менялись.

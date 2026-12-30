@@ -1,0 +1,14 @@
+T66 — чистая установка/схема 2 и битые БД
+========================================
+Live (Stage3_Touch_API30, финальный APK):
+- pm clear io.github.kalesomd.hdrezka; запуск на реальном сайте.
+- WebView: https://hdrezka-home.tv/, classify=ok, карточек 84; ложной ошибки проверочной страницы нет (Anubis-проверка решена штатным WebView).
+- Новая БД: PRAGMA user_version=2; таблицы cards, favorite_categories, favorites, history, meta, search_history (+android_metadata, sqlite_sequence); индекс idx_search_history_used.
+- Схема чистой БД сравнена с БД после обновления v1→v2: schema_equal=True (version=2, 14 объектов sqlite_master, SQL совпадает).
+
+Автотесты (SearchHistoryStoreInstrumentedTest, пройдены на TV/touch/API28):
+- upgradesRealV1DatabasePreservingAllDataAndMatchesFreshV2Schema — реальная v1-БД с данными, миграция 1→2, сохранность всех таблиц/ключей/счётчиков, повторный старт, совпадение схемы с чистой v2.
+- searchHistoryNormalizesTrimsTo20DeletesAndClearsSeparately — CRUD истории поиска, 21 запрос, лимит 20, регистр/пробелы, удаление/очистка не трогают историю/избранное.
+- failedMigrationKeepsDatabaseFileAndRetryWorksAfterRepair — неполная v1-БД (конфликт имени search_history): ошибка, файл не удалён, после исправления повторная миграция сохраняет данные v1.
+- corruptDatabaseReportsErrorWithoutAutomaticDeletion — повреждённый файл: ошибка SQLite, файл не удалён (кастомный DatabaseErrorHandler не удаляет БД).
+Статус T66: пройдено (live + автотесты).

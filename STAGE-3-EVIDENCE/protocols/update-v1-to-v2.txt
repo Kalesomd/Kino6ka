@@ -1,0 +1,24 @@
+T65 — обновление поверх Stage 2 (реальный AVD Stage3_Touch_API30, финальный APK)
+================================================================================
+1. Установлен базовый debug APK Stage 2 (SHA-256 3395dfac...), запуск на реальном сайте; синтетические cookie и localStorage помечены тестовыми (значения не сохранены в evidence).
+2. Приложение остановлено; в data приложения положена настоящая SQLite-БД версии 1 (схема Stage 2, PRAGMA user_version=1) с синтетическими данными:
+   cards=2, favorite_categories=1, favorites=1, history=1, meta=3.
+   Настройки Stage 2 (SharedPreferences hdrezka_settings): seek_step=30, resume_rewind=5, subtitle_scale=125, mirror_mode=1, start_destination=home, last_mirror=https://hdrezka-home.tv.
+3. adb install -r финального APK: Success.
+   firstInstallTime до/после: 2026-12-29 23:26:05 -> 2026-12-29 23:26:05 (сохранён).
+   lastUpdateTime до/после: 2026-12-29 23:26:05 -> 2026-12-29 23:26:57 (обновлён).
+4. Первый запуск финального APK: WebView открыл https://hdrezka-home.tv/; проверено из CDP:
+   - синтетическая тестовая cookie присутствует (boolean true; значение не выводится);
+   - localStorage маркер сохранён (true); origin сайта.
+5. Проверка БД после миграции (pull только в /tmp, в evidence не приложена):
+   PRAGMA user_version = 2;
+   таблицы: android_metadata, cards, favorite_categories, favorites, history, meta, search_history, sqlite_sequence;
+   counts (cards|favorites|favorite_categories|history|meta|search_history) = 2|1|1|1|3|0;
+   cards: card:films:id:770|Начало, card:series:id:646|Сериал;
+   favorite_categories: Сериалы|сериалы (id=1, sort_order=0, created_at=120, updated_at=130);
+   favorites: card:series:id:646|added_at=140|category_id=1;
+   history: card:series:id:646|s1|e2|translator=5|Дубляж|ru|Русский|321/3000|updated_at=150|finished=0;
+   meta: legacy_import_count=1, legacy_import_state=done, legacy_source_kept=0.
+6. Настройки после обновления сохранены без изменений (XML prefs содержит те же seek_step/resume_rewind/subtitle_scale/mirror_mode/start_destination/last_mirror; catalog_columns отсутствует → значение по умолчанию «Как на сайте»).
+7. Повторный холодный старт: user_version=2; counts те же 2|1|1|1|3|0; дублей нет.
+Статус T65: пройдено (реальный AVD; синтетические данные/настройки/тестовая cookie; вход на сайт не выполнялся).
