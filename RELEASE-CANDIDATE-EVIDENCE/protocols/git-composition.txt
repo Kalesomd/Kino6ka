@@ -1,0 +1,38 @@
+Подготовка релизного кандидата 1.0.34 — состав Git
+===================================================
+Исходная точка: HEAD 028411883fab8aa7c16ee73fa84914317d55e2ba (main,
+tag v1.0.33, origin/main), ветка main, рабочее дерево содержало изменения
+этапов 1–6 и исправления T122 в виде modified/untracked файлов; история не
+переписывалась.
+
+Создана локальная ветка release-candidate-1.0.34 (push не выполнялся).
+Локальные коммиты:
+- 8f1190d «feat(android): implement stages 1-6 and T122 fixes» —
+  android/app/src (83 файла: исходники, ресурсы, assets, JVM/androidTest,
+  включая публичные подписанные test-fixture пакеты в androidTest assets;
+  приватных ключей нет).
+- c876794 «docs: add stage 1-6 reports, evidence, and updated specification» —
+  README.md, SPEC.md, OPENCODE-STAGE-1..4.md, STAGE-1..6-REPORT/CLOSURE/
+  T122-FIX, STAGE-1..6-EVIDENCE (288 файлов; только тексты/скрипты/PNG-
+  скриншоты; максимальный файл — скриншот ~2.1 МБ, всего evidence ~79 МБ;
+  APK, БД, cookie/токены, закрытые ключи, keystore.properties, local.properties,
+  логи и каталоги сборки не добавлялись).
+- 61513f6e0c253364aebdcf7203f34eecba778c76 «chore(release): prepare
+  1.0.34 (10034) release candidate» — android/app/build.gradle.kts
+  (versionCode=10034, versionName=1.0.34), README.md и SPEC.md (только
+  версия кандидата/правила выпуска). Этот коммит — точка чистой сборки
+  релизного APK.
+
+Проверки состава:
+- после коммитов 61513f6 рабочее дерево чистое (git status --short пуст);
+  игнорируемые пользователем/проектом example/, android-tv-app/, keys/,
+  keystore.properties, local.properties, build/.gradle, APK и .DS_Store не
+  входили в коммиты;
+- secret-scan по подготовленным файлам (текст, без PNG): совпадений
+  шаблонов закрытых ключей, паролей хранилища, токенов и облачных ключей
+  не найдено;
+- в `git ls-files` релизной ветки отсутствуют *.apk/*.aab/*.jks/*.keystore/
+  *.db/keystore.properties/local.properties;
+- материалы кандидата (RELEASE-CANDIDATE-EVIDENCE/, RELEASE-CANDIDATE-REPORT.md)
+  добавляются отдельным локальным коммитом поверх 61513f6 и не изменяют
+  исходники/версию, из которых собран APK.

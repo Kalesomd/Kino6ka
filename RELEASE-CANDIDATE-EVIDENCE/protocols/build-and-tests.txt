@@ -1,0 +1,49 @@
+Релизный кандидат 1.0.34 — чистая сборка и проверки
+===================================================
+Точка сборки: локальный коммит 61513f6e0c253364aebdcf7203f34eecba778c76
+(ветка release-candidate-1.0.34). Чистая копия:
+/private/tmp/hdrezka-rc-1.0.34-build/android получена через
+`git archive 61513f6e0c253364aebdcf7203f34eecba778c76 | tar -x`; в копию
+скопирован только android/keystore.properties (вне Git/evidence; ключ
+использован по существующей подписи, содержимое/пароли не выводились).
+Исходники/версия после сборки не менялись.
+
+Команда:
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+  :app:assembleDebugAndroidTest :app:lintDebug :app:assembleRelease --console=plain
+Результат: BUILD SUCCESSFUL in 51s (127 задач, все выполнены), включая
+:app:minifyReleaseWithR8, :app:lintVitalRelease и :app:packageRelease.
+
+Артефакты чистой сборки:
+- debug app-debug.apk: SHA-256
+  cffd3f699bb202afd1cb17e9cf3a056161b9c4338e09e3b7dd1282991af25741,
+  7 590 019 Б (использован для инструментальных тестов);
+- debug androidTest app-debug-androidTest.apk: SHA-256
+  7360ba1266a3a9efe97ca7c37103d58b5cf223588d41101d238e0f565b57e4b3,
+  763 620 Б;
+- release app-release.apk: см. release-apk.txt;
+- R8 mapping: app/build/outputs/mapping/release/mapping.txt (8 476 504 Б,
+  вне Git/evidence).
+
+JVM-тесты: 87 / 0 failures / 0 errors / 0 skipped.
+
+Lint: 0 errors / 139 warnings (lintDebug; lintVitalRelease также прошёл).
+node --check android/app/src/main/assets/tvkeys.js и uifilter.js — OK.
+git diff --check — OK.
+
+Инструментальные тесты (одноразовые AVD RC_*, API28 перед запуском:
+settings put secure immersive_mode_confirmations confirmed):
+- RC_Touch_API30 (Android 11/WebView 91):
+  * первый полный прогон: 115/116 за 203.916 с — единственный сбой
+    Stage3ErrorUiInstrumentedTest.lateCardsAndLateEmptyResultWithinDeadlineResolveWithoutError
+    («initial classification: null» — тайминговый сбой synthetic-теста
+    загрузки страницы);
+  * точечный повтор Stage3ErrorUiInstrumentedTest: OK (6 tests, 25.366 с);
+  * повторный полный прогон с чистыми данными: OK (116 tests, 142.230 с).
+- RC_TV_API31 (Android TV 12/WebView 91): OK (116 tests, 178.599 с).
+- RC_API28 (Android 9/WebView 66): OK (116 tests, 136.084 с).
+
+Границы: полный набор включает JVM 87 и инструментальные 116 на трёх
+эмуляторах; реальные ТВ-приставка и сенсорное устройство не тестировались
+(T126 открыт). Debug-тесты не заменяют отдельный smoke минифицированного
+release APK — он описан в release-smoke.txt.

@@ -1,0 +1,83 @@
+Релизный кандидат 1.0.34 — обновление и сохранность данных (эмулятор)
+====================================================================
+Стенд: одноразовый AVD RC_Touch_API30; установка через adb install -r -t
+без очистки данных; проверка версии/подписи — dumpsys package и apksigner.
+
+A. Совместимый source release 1.0.33 (коммит c876794, тот же release-ключ)
+------------------------------------------------------------------------------
+Исходник: /private/tmp/hdrezka-rc-1.0.34/source-1.0.33-release.apk
+SHA-256 d2f05eed408b763385a820c1b44807fa6c5bcce637d0114f684e740fdf185aa4,
+versionCode 10033/versionName 1.0.33, сертификат c74a133f....
+Чистая установка, контролные данные созданы штатными действиями UI:
+- поиск `matrix` → карточка «Матрица» → «В избранное»;
+- выбран перевод «Оригинал (+субтитры)», субтитры English, воспроизведение
+  ~29 c; настройки → «Фон субтитров: Тёмный».
+До обновления:
+- SQLite user_version=3; favorites: card:films:id:981 (added_at 1798673351508);
+- history: card:films:id:981, translator=238 «Оригинал (+субтитры)»,
+  subtitle=en|English, time_sec=29, duration_sec=8201;
+- material_preferences: path=/films/fiction/981-matrica-1999-latest.html,
+  translator_id пуст, subtitle_id=pjs:english/English/en;
+- hdrezka_settings.xml: subtitle_background=dark,
+  last_mirror=https://hdrezka-home.tv.
+
+Обновление: `adb install -r -t /private/tmp/hdrezka-rc-1.0.34/app-release.apk`
+→ Success (без uninstall/pm clear); dumpsys: versionCode=10034,
+versionName=1.0.34; запуск MainActivity Status ok; force-stop.
+После обновления:
+- SQLite user_version=3 (схема не сломана/не откатилась);
+- favorites: та же строка card:films:id:981, added_at 1798673351508;
+- history: та же строка card:films:id:981, translator=238
+  «Оригинал (+субтитры)», subtitle=en|English, time_sec=29, duration_sec=8201;
+- material_preferences: та же строка path=.../981-matrica-1999-latest.html,
+  subtitle_id=pjs:english/English/en;
+- hdrezka_settings.xml: subtitle_background=dark,
+  last_mirror=https://hdrezka-home.tv;
+- в меню «О приложении»/боковом меню отображается «Версия 1.0.34» и
+  «Продолжить: Матрица · 0:26» (после обычного обновления прогресса).
+Вывод: обновление 1.0.33→1.0.34 с совместимой подписью сохраняет SQLite v3,
+избранное, историю, настройки и предпочтения материалов.
+
+B. Локальный старый release APK 1.0.33 (published tag, тот же сертификат)
+----------------------------------------------------------------------------
+Исходник: android/app/build/outputs/apk/release/app-release.apk (SHA-256
+0ec4fbd6a8eeaeddb72f8e3f83107b589929ffbc05f55f91db59f4573f73bf27,
+versionCode 10033, сертификат c74a133f...).
+Чистая установка; штатными действиями UI (поиск `matrix` → «Матрица» →
+воспроизведение ~22 c) создан legacy-файл hdrezka_resume.xml:
+resume_entries=[{url=https://hdrezka-home.tv/films/fiction/981-matrica-1999-latest.html,
+title=Матрица, content_id=981, kind=films, translator=56, subtitle="",
+time=11, duration=8201, updated_at=1798673773525, finished=false}],
+hdrezka_settings.xml: last_mirror=https://hdrezka-home.tv.
+После установки кандидата 1.0.34 поверх без очистки:
+- запуск Status ok; versionCode=10034/versionName=1.0.34;
+- создана SQLite hdrezka_library.db user_version=3;
+- history: card:films:id:981, translator=56, translator_name="",
+  subtitle="", time_sec=11, duration_sec=8201,
+  updated_at=1798673773525 (updated_at сохранён);
+- hdrezka_resume.xml после подтверждённой миграции очищен (пустой map);
+- hdrezka_settings.xml: last_mirror=https://hdrezka-home.tv сохранён.
+В старом published-tag 1.0.33 отсутствуют SQLite, избранное и
+material_preferences, поэтому их сохранность проверена в сценарии A на
+совместимом source release 1.0.33; сценарий B подтверждает миграцию legacy
+JSON→SQLite и сохранение настроек.
+
+C. Проверка перед установкой обновления (Updater)
+--------------------------------------------------
+- `isNewer`/`archiveCode <= BuildConfig.VERSION_CODE` (Updater.kt): для
+  установленной 10033 кандидат 10034 новее и допускается; равный 10034 и
+  старый 10033 отклоняются как Not newer; проверка модели на значениях
+  10033/10034: older_rejected=True, equal_rejected=True,
+  newer_accepted=True.
+- SHA-256: `app-release.apk.sha256` содержит 64 hex + `  app-release.apk`;
+  `shasum -c` OK; подмена первого hex-символа → shasum FAILED; Updater
+  сравнивает actualSha == expectedSha и удаляет temp при несовпадении.
+- Подпись/установка на эмуляторе RC_API28, где установлен кандидат 10034:
+  * install -r старого 10033 (тот же сертификат) → отказ
+    INSTALL_FAILED_VERSION_DOWNGRADE;
+  * install -r debug APK 10034 (сертификат 78b334dc..., чужой) → отказ
+    INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match;
+  * кандидат 10034 поверх source release 1.0.33 (10033, сертификат c74a133f)
+    установился успешно (см. A).
+- Настоящий GitHub Release не создавался; локально проверено, что последний
+  опубликованный релиз — v1.0.33 (versionCode 10033), тега v1.0.34 нет.

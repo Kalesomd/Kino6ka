@@ -1,0 +1,50 @@
+Релизный кандидат 1.0.34 — подписанный release APK
+==================================================
+Локальные артефакты для проверки владельцем (вне Git/evidence):
+- /private/tmp/hdrezka-rc-1.0.34/app-release.apk
+- /private/tmp/hdrezka-rc-1.0.34/app-release.apk.sha256
+- дерево сборки: /private/tmp/hdrezka-rc-1.0.34-build/android
+
+APK:
+- размер: 1 982 208 Б;
+- SHA-256: b37506d55630f9d021433abd10051c44dbbdee6a972e6685ce3dcd27acca3128;
+- app-release.apk.sha256 (82 Б, формат Updater `<sha256>  app-release.apk`):
+  b37506d55630f9d021433abd10051c44dbbdee6a972e6685ce3dcd27acca3128  app-release.apk
+- `shasum -a 256 -c app-release.apk.sha256` — OK; регулярное выражение
+  Updater `[0-9a-f]{64}` после trim/substringBefore(' ') — True.
+
+Независимая проверка build-tools:
+- applicationId: io.github.kalesomd.hdrezka;
+- versionName: 1.0.34; versionCode: 10034 (1*10000 + 0*100 + 34);
+- minSdk 24, targetSdk 36, compileSdk 37; debuggable-флаг в badging
+  отсутствует;
+- apksigner verify: Verifies; APK Signature Scheme v2: true; signers: 1;
+  сертификат DN CN=HDrezka TV, OU=Kino6ka, O=Kino6ka, L=Unknown, ST=Unknown,
+  C=XX; SHA-256 сертификата
+  c74a133fad440b814102f83ad4b57bff02c4ad95014697583b97f4fdcfd52caa;
+- zipalign -c 4 — Verification successful;
+- сборка release включает штатные R8/ProGuard (isMinifyEnabled=true,
+  isShrinkResources=true; задача minifyReleaseWithR8 выполнена; mapping.txt
+  создан).
+
+Встроенные ресурсы кандидата:
+- assets/rules.json (3599 Б): SHA-256 файла
+  cb386b5e74ff698b9fa17ed3400bd4750034e896f3879a8fb02c557dda20139a;
+  canonical SHA-256 (поле remoteRules.sha256 нормализовано) =
+  pin внутри файла =
+  0882eb013bffc3c320f02e02b6962eb8eb18bdb030ee30e7dc0bc907fe84f420;
+- assets/tvkeys.js (207 775 Б) и assets/uifilter.js (12 198 Б) присутствуют.
+
+Дополнительные локальные release APK 1.0.33 (для проверки обновления):
+- source-1.0.33-release.apk (собран из коммита c8767948912b8e465da11f957e06d15243770374
+  до повышения версии, тот же release-ключ): путь
+  /private/tmp/hdrezka-rc-1.0.34/source-1.0.33-release.apk, SHA-256
+  d2f05eed408b763385a820c1b44807fa6c5bcce637d0114f684e740fdf185aa4,
+  1 982 208 Б, versionCode 10033/versionName 1.0.33, сертификат c74a...;
+- локальный старый release APK 1.0.33 из
+  android/app/build/outputs/apk/release/app-release.apk: SHA-256
+  0ec4fbd6a8eeaeddb72f8e3f83107b589929ffbc05f55f91db59f4573f73bf27,
+  1 716 680 Б, versionCode 10033/versionName 1.0.33, сертификат c74a....
+
+APK и ключи в Git/evidence не добавлялись; keystore.properties и ключ
+остаются вне репозитория.
