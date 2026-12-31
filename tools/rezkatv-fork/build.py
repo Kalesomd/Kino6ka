@@ -21,8 +21,8 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10038"
-FORK_VERSION_NAME = "1.3.3"
+FORK_VERSION_CODE = "10039"
+FORK_VERSION_NAME = "1.3.4"
 APP_NAME = "HD-Rezka"
 BRANDING = ROOT / "tools/rezkatv-fork/assets/branding.png"
 OUR_FOREGROUND = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"
@@ -360,6 +360,90 @@ def patch_fork_ui():
     move-result v12
     if-gez v12, :cond_12""", 1)
     replace_exact(yu, "    const/16 v20, 0x15f", "    const/16 v20, 0x11f", 1)
+
+    # Fork default settings: 6 cards per row and UI scale 0.9.
+    gv0 = DECODED / "smali_classes2/gv0.smali"
+    replace_exact(gv0, """    const-string v1, "cards_per_row"
+
+    .line 508
+    .line 509
+    invoke-interface {v7, v1, v6}, Landroid/content/SharedPreferences;->getInt(Ljava/lang/String;I)I""", """    const-string v1, "cards_per_row"
+
+    .line 508
+    .line 509
+    const/4 v6, 0x6
+    invoke-interface {v7, v1, v6}, Landroid/content/SharedPreferences;->getInt(Ljava/lang/String;I)I""", 1)
+    replace_exact(gv0, """    const-string v8, "ui_scale"
+
+    .line 539
+    .line 540
+    const/high16 v6, 0x3f800000    # 1.0f""", """    const-string v8, "ui_scale"
+
+    .line 539
+    .line 540
+    const v6, 0x3f666666    # 0.9f""", 1)
+
+    qz7 = DECODED / "smali/qz7.smali"
+    replace_exact(qz7, """    const/4 v5, 0x0
+
+    .line 13
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    move-result-object v6
+
+    invoke-static {v6}, Ltx6;->j(Ljava/lang/Object;)Lbd8;
+
+    move-result-object v7
+
+    iput-object v7, v0, Lqz7;->S:Lbd8;
+
+    .line 14
+    invoke-static {v7}, Lhs0;->g(Lbd8;)Lc37;
+
+    move-result-object v7
+
+    iput-object v7, v0, Lqz7;->T:Lc37;
+
+    const/high16 v7, 0x3f800000    # 1.0f""", """    const/4 v5, 0x6
+
+    .line 13
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+
+    move-result-object v6
+
+    invoke-static {v6}, Ltx6;->j(Ljava/lang/Object;)Lbd8;
+
+    move-result-object v7
+
+    iput-object v7, v0, Lqz7;->S:Lbd8;
+
+    .line 14
+    invoke-static {v7}, Lhs0;->g(Lbd8;)Lc37;
+
+    move-result-object v7
+
+    iput-object v7, v0, Lqz7;->T:Lc37;
+
+    const/4 v5, 0x0
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v6
+
+    const v7, 0x3f666666    # 0.9f""", 1)
+
+    v6 = DECODED / "smali_classes2/v6.smali"
+    replace_exact(v6, """    invoke-virtual {p0, v2}, Lqz7;->j0(I)V
+
+    .line 326
+    .line 327
+    .line 328
+    invoke-virtual {p0, v1}, Lqz7;->a1(F)V""", """    const/4 v3, 0x6
+    invoke-virtual {p0, v3}, Lqz7;->j0(I)V
+
+    .line 326
+    .line 327
+    .line 328
+    const v3, 0x3f666666    # 0.9f
+    invoke-virtual {p0, v3}, Lqz7;->a1(F)V""", 1)
 
 
 
