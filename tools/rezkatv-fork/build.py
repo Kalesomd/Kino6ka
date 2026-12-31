@@ -21,8 +21,8 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10037"
-FORK_VERSION_NAME = "1.3.2"
+FORK_VERSION_CODE = "10038"
+FORK_VERSION_NAME = "1.3.3"
 APP_NAME = "HD-Rezka"
 BRANDING = ROOT / "tools/rezkatv-fork/assets/branding.png"
 OUR_FOREGROUND = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"
@@ -299,6 +299,67 @@ def patch_fork_ui():
     replace_exact(DECODED / "res/drawable/tv_focus.xml",
                   '<stroke android:width="3.0dp" android:color="#ff6200ee" />',
                   '<stroke android:width="3.0dp" android:color="#ffff8a30" />', 1)
+
+    # Telegram link is removed from the About card.
+    vh4 = DECODED / "smali_classes2/vh4.smali"
+    replace_exact(vh4, "    .line 2032\n    if-nez v0, :cond_3c",
+                  "    .line 2032\n    # Telegram link removed from About\n    goto :cond_3c", 1)
+
+    # Telegram button is removed from the update dialog.
+    nh9 = DECODED / "smali_classes2/nh9.smali"
+    replace_regex(nh9,
+                  r'(?s)(const-string v2, "Telegram [^"]*".*?)\n    invoke-static/range \{v2 \.\. v11\}, Lnd6;->a\([^\n]*',
+                  r'\1\n    # Telegram link removed from Update dialog')
+
+    # After an update is installed, reconcile downloaded state by semantic version
+    # comparison (release tags are stored as e.g. "v1.3.2" while versionName is "1.3.2").
+    # If currentVersion >= downloadedVersion, delete the old APK and clear its flags.
+    yu = DECODED / "smali_classes2/yu.smali"
+    replace_exact(yu, """    .line 154
+    if-eqz v6, :cond_5
+
+    .line 155
+    .line 156
+    invoke-virtual {v6, v2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+
+    .line 157
+    .line 158
+    .line 159
+    move-result v12
+
+    .line 160
+    if-eqz v12, :cond_5""", """    .line 154
+    if-eqz v6, :cond_5
+
+    .line 155
+    .line 156
+    iget-object v12, v1, Lev;->I:Ltu;
+    invoke-virtual {v12, v2, v6}, Ltu;->c(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v12
+    if-ltz v12, :cond_5""", 1)
+    replace_exact(yu, """    :cond_5
+    if-eqz v6, :cond_12
+
+    .line 228
+    .line 229
+    invoke-virtual {v6, v2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+
+    .line 230
+    .line 231
+    .line 232
+    move-result v2
+
+    .line 233
+    if-nez v2, :cond_12""", """    :cond_5
+    if-eqz v6, :cond_12
+
+    .line 228
+    .line 229
+    iget-object v12, v1, Lev;->I:Ltu;
+    invoke-virtual {v12, v2, v6}, Ltu;->c(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v12
+    if-gez v12, :cond_12""", 1)
+    replace_exact(yu, "    const/16 v20, 0x15f", "    const/16 v20, 0x11f", 1)
 
 
 
