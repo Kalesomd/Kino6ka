@@ -12,3 +12,4 @@ keystore.properties
 *.aab
 # локальная страница раздачи APK
 android-tv-app/
+/build/rezkatv-fork/
