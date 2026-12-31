@@ -21,12 +21,15 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10041"
-FORK_VERSION_NAME = "1.3.6"
-APP_NAME = "HD-Rezka"
+FORK_VERSION_CODE = "10042"
+FORK_VERSION_NAME = "1.3.7"
+APP_NAME = "Kino6ka"
+ABOUT_TITLE = "KINO6KA"
+ICON_ROUND = ROOT / "Logo.png"
+ICON_SQUARE = ROOT / "logo_1.png"
 BRANDING = ROOT / "tools/rezkatv-fork/assets/branding.png"
-OUR_FOREGROUND = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"
-OUR_BANNER = ROOT / "android/app/src/main/res/drawable-xhdpi/banner.png"
+BANNER_ROUND = ROOT / "tools/rezkatv-fork/assets/banner_round.png"
+BANNER_SQUARE = ROOT / "tools/rezkatv-fork/assets/banner_square.png"
 FOCUS_ORANGE = -129536213647360  # 0xFFFF8A3000000000, Compose sRGB Color
 COLOR_WHITE = -4294967296       # 0xFFFFFFFF00000000
 COLOR_BLACK = -72057594037927936  # 0xFF00000000000000
@@ -76,21 +79,24 @@ def resize_png(src, dst, width, height):
 
 
 def patch_icons_and_branding():
-    """Replace all launcher/banner/splash icons with our own HD-Rezka artwork."""
+    """Replace all launcher/banner/splash icons with the new Kino6ka artwork."""
     res = DECODED / "res"
     densities = {"mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432}
     for density, size in densities.items():
-        for name in ("ic_launcher_foreground", "ic_launcher_alt_foreground"):
-            resize_png(OUR_FOREGROUND, res / f"mipmap-{density}/{name}.png", size, size)
+        # LauncherDefault / "Круглая": round icon; LauncherAlt / "Квадратная": square icon.
+        resize_png(ICON_ROUND, res / f"mipmap-{density}/ic_launcher_foreground.png", size, size)
+        resize_png(ICON_SQUARE, res / f"mipmap-{density}/ic_launcher_alt_foreground.png", size, size)
 
-    for name in ("ic_banner_foreground", "ic_banner_alt_foreground"):
-        resize_png(OUR_BANNER, res / f"mipmap-xhdpi/{name}.png", 320, 180)
+    resize_png(BANNER_ROUND, res / "mipmap-xhdpi/ic_banner_foreground.png", 320, 180)
+    resize_png(BANNER_SQUARE, res / "mipmap-xhdpi/ic_banner_alt_foreground.png", 320, 180)
 
-    for name in ("icon", "icon_1"):
-        for old in (res / f"drawable-nodpi/{name}.webp", res / f"drawable-nodpi/{name}.png"):
-            if old.exists():
-                old.unlink()
-        shutil.copy2(OUR_FOREGROUND, res / f"drawable-nodpi/{name}.png")
+    # Splash + notification icons follow the selected launcher icon.
+    resize_png(ICON_ROUND, res / "drawable-nodpi/icon.png", 512, 512)
+    resize_png(ICON_SQUARE, res / "drawable-nodpi/icon_1.png", 512, 512)
+
+    # The old torrent action icon resource is no longer used in the movie card;
+    # reuse it for the round About screen icon.
+    resize_png(ICON_ROUND, res / "drawable-nodpi/torrent_icon.png", 256, 256)
 
     shutil.copy2(BRANDING, res / "drawable-nodpi/branding.png")
 
@@ -109,8 +115,8 @@ def patch_icons_and_branding():
 
     strings = res / "values/strings.xml"
     text = strings.read_text()
-    text = text.replace('<string name="app_name">RezkaTV</string>',
-                        '<string name="app_name">HD-Rezka</string>')
+    text = re.sub(r'(<string name="app_name">)[^<]*(</string>)',
+                  rf'\g<1>{APP_NAME}\g<2>', text, count=1)
     strings.write_text(text)
 
 
@@ -119,6 +125,7 @@ def patch_fork_ui():
     manifest = DECODED / "AndroidManifest.xml"
     text = manifest.read_text()
     text = text.replace('android:label="RezkaTV A Fork"', f'android:label="{APP_NAME}"')
+    text = text.replace('android:label="HD-Rezka"', f'android:label="{APP_NAME}"')
     manifest.write_text(text)
 
     # Public offer item is removed from the settings list (not merely hidden).
@@ -231,8 +238,117 @@ def patch_fork_ui():
     for name in ("si0", "i5", "kp4"):
         path = DECODED / f"smali_classes2/{name}.smali"
         text = path.read_text()
-        text = text.replace(" RezkaTV ", " HD-Rezka ").replace(" RezkaTV.", " HD-Rezka.")
+        text = text.replace(" RezkaTV ", f" {APP_NAME} ").replace(" RezkaTV.", f" {APP_NAME}.")
         path.write_text(text)
+    old_file_hint = smali_string(
+        "Откройте настройки ТВ → Приложения → HDRezka → Разрешения и разрешите доступ к файлам")
+    new_file_hint = smali_string(
+        f"Откройте настройки ТВ → Приложения → {APP_NAME} → Разрешения и разрешите доступ к файлам")
+    for name in ("q6", "sb6"):
+        replace_exact(DECODED / f"smali_classes2/{name}.smali",
+                      old_file_hint, new_file_hint, 1)
+    replace_exact(DECODED / "smali_classes2/zm3.smali",
+                  smali_string("HDRezka App"), smali_string(f"{APP_NAME} App"), 1)
+
+    # "Иконка приложения" choices: round (default alias) and square (alt alias).
+    tz = DECODED / "smali_classes2/tz.smali"
+    replace_exact(tz, smali_string("Классическая"), smali_string("Круглая"), 1)
+    replace_exact(tz, smali_string("Современная"), smali_string("Квадратная"), 1)
+    # Selected card has a white background, so its label must be dark to stay readable.
+    replace_exact(tz, "    iget-wide v4, v4, Lv91;->d:J",
+                  f"    const-wide v4, {COLOR_BLACK}L", 1)
+
+    # Launcher activity-alias names still use the original package namespace
+    # after the fork rename; build class names from it so switching works.
+    nr = DECODED / "smali/nr.smali"
+    replace_exact(nr, """    .line 17
+    invoke-virtual {p1}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    .line 18
+    .line 19
+    .line 20
+    move-result-object v2""", f"""    .line 17
+    const-string v2, {smali_string(OLD_PACKAGE)}
+
+    .line 18
+    .line 19
+    .line 20""", 1)
+    replace_exact(nr, """.method public final declared-synchronized b(Landroid/content/Context;Ljava/lang/String;)Z
+    .locals 6""", """.method public final declared-synchronized b(Landroid/content/Context;Ljava/lang/String;)Z
+    .locals 7""", 1)
+    replace_exact(nr, """    invoke-virtual {p1}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    .line 26
+    .line 27
+    .line 28
+    move-result-object p1
+
+    .line 29
+    const-string v1, "default\"""", f"""    invoke-virtual {{p1}}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    .line 26
+    .line 27
+    .line 28
+    move-result-object p1
+
+    const-string v6, {smali_string(OLD_PACKAGE)}
+
+    .line 29
+    const-string v1, "default\"""", 1)
+    replace_exact(nr, "    invoke-virtual {v3, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                  "    invoke-virtual {v3, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;", 1)
+    replace_exact(nr, "    invoke-virtual {v4, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                  "    invoke-virtual {v4, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;", 1)
+    al3 = DECODED / "smali_classes2/al3.smali"
+    replace_exact(al3, """.method public final t(Ljava/lang/Object;)Ljava/lang/Object;
+    .locals 9""", """.method public final t(Ljava/lang/Object;)Ljava/lang/Object;
+    .locals 10""", 1)
+    replace_exact(al3, """    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    .line 128
+    .line 129
+    .line 130
+    move-result-object v4""", f"""    invoke-virtual {{p0}}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    .line 128
+    .line 129
+    .line 130
+    move-result-object v4
+
+    const-string v9, {smali_string(OLD_PACKAGE)}""", 1)
+    replace_exact(al3, "    invoke-virtual {v6, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                  "    invoke-virtual {v6, v9}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;", 1)
+    replace_exact(al3, "    invoke-virtual {v7, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                  "    invoke-virtual {v7, v9}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;", 1)
+
+    # About screen: always use the round icon and the KINO6KA title.
+    t = DECODED / "smali_classes2/t.smali"
+    replace_exact(t, "    const v0, 0x7f0e0003", "    const v0, 0x7f080267", 1)
+    replace_exact(t, "    const v11, 0x3fa66666    # 1.3f",
+                  "    const v11, 0x3f800000    # 1.0f", 1)
+    replace_regex(
+        t,
+        r'    const v0, 0x7f110020\n\n    \.line \d+\n    \.line \d+\n    \.line \d+\n'
+        r'    invoke-static \{v0, v1\}, Lo96;->p\(ILoe3;\)Ljava/lang/String;\n\n'
+        r'    \.line \d+\n    \.line \d+\n    \.line \d+\n    move-result-object v47',
+        f'    const-string v47, {smali_string(ABOUT_TITLE)}')
+
+    # Remove the "Торренты" action from the movie card.
+    u4a = DECODED / "smali_classes2/u4a.smali"
+    replace_exact(u4a, """    move/from16 v4, p19
+
+    move/from16 v7, p20
+
+    const/4 v9, 0x2
+
+    invoke-static {v3, v9, v7, v4}, Lmo8;->f(IIII)I""", """    const/4 v4, 0x0
+
+    move/from16 v7, p20
+
+    const/4 v9, 0x2
+
+    invoke-static {v3, v9, v7, v4}, Lmo8;->f(IIII)I""", 1)
+    replace_exact(u4a, "    if-eqz p19, :cond_32", "    goto/16 :cond_32", 1)
 
     # Remove residual purple defaults from custom theme state and the embedded remote-control page.
     for rel_path in ("smali/qz7.smali", "smali_classes2/v6.smali", "smali_classes2/gv0.smali"):
