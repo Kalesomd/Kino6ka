@@ -21,8 +21,8 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10040"
-FORK_VERSION_NAME = "1.3.5"
+FORK_VERSION_CODE = "10041"
+FORK_VERSION_NAME = "1.3.6"
 APP_NAME = "HD-Rezka"
 BRANDING = ROOT / "tools/rezkatv-fork/assets/branding.png"
 OUR_FOREGROUND = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"
@@ -446,7 +446,57 @@ def patch_fork_ui():
     invoke-virtual {p0, v3}, Lqz7;->a1(F)V""", 1)
 
     # Top menu: replace the first "Категория" popup with inline tabs
-    # Каталог / Новинки / Горячие.
+    # Каталог / Новинки / Горячие. All tabs share the same chip size; the
+    # active tab is marked with an orange line drawn on top via a custom
+    # Modifier.drawWithContent element.
+    (DECODED / "smali_classes2/ForkTabIndicator.smali").write_text(""".class public final LForkTabIndicator;
+.super Ljava/lang/Object;
+
+# interfaces
+.implements Led3;
+
+.method public constructor <init>()V
+    .locals 0
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+.method public final b(Ljava/lang/Object;)Ljava/lang/Object;
+    .locals 12
+
+    check-cast p1, Lef4;
+
+    invoke-virtual {p1}, Lef4;->i()J
+    move-result-wide v0
+    const/16 v4, 0x20
+    shr-long v2, v0, v4
+    long-to-int v2, v2
+    invoke-static {v2}, Ljava/lang/Float;->intBitsToFloat(I)F
+    move-result v2
+    const/high16 v4, 0x40400000    # 3.0f
+    invoke-virtual {p1, v4}, Lef4;->o0(F)F
+    move-result v4
+    invoke-static {v2, v4}, Lce6;->e(FF)J
+    move-result-wide v5
+
+    # Draw the normal tab content first, then overlay the orange top line.
+    invoke-virtual {p1}, Lef4;->b()V
+
+    move-object v0, p1
+    const-wide v1, -129536213647360L    # 0xFFFF8A3000000000 (orange)
+    const-wide/16 v3, 0x0
+    const/high16 v7, 0x3f800000    # 1.0f
+    const/16 v8, 0x40    # foreground blend mode (SrcOver)
+    # q0(scope, color, topLeft=0, size=(width, 3dp), alpha=1.0, blendMode=SrcOver)
+    invoke-static/range {v0 .. v8}, Lnf2;->q0(Lnf2;JJJFI)V
+
+    sget-object v0, Log9;->a:Log9;
+
+    return-object v0
+.end method
+""")
     (DECODED / "smali_classes2/ForkCatalogTab.smali").write_text(""".class public final LForkCatalogTab;
 .super Ljava/lang/Object;
 
@@ -491,13 +541,25 @@ def patch_fork_ui():
 
     sget-object v3, Lud5;->F:Lud5;
 
+    if-eqz p2, :fork_no_indicator
+
+    new-instance v1, LForkTabIndicator;
+
+    invoke-direct {v1}, LForkTabIndicator;-><init>()V
+
+    invoke-static {v3, v1}, Leo0;->x(Lxd5;Led3;)Lxd5;
+
+    move-result-object v3
+
+    :fork_no_indicator
+
     move-object/from16 v4, p1
 
     const/4 v5, 0x0
 
     const/4 v6, 0x0
 
-    move/from16 v7, p2
+    const/4 v7, 0x0
 
     const/4 v8, 0x0
 
@@ -608,7 +670,354 @@ def patch_fork_ui():
     old_tv = "    invoke-static/range {v22 .. v40}, Luo5;->a(Ljava/lang/String;Ljava/util/List;Ljava/util/Set;Led3;Lxd5;ZLcd3;Laj4;La83;ZLjava/util/List;Ljava/lang/String;Led3;Ljava/util/Map;ZLoe3;III)V"
     replace_exact(kg0, old_tv, "\n".join(tv_tabs), 1)
 
+    # Default top tab is "Горячие" (hottest) instead of "Каталог" (home).
+    ly4 = DECODED / "smali_classes2/ly4.smali"
+    replace_exact(ly4, '''    const-string v2, "default_base"
 
+    .line 228
+    .line 229
+    const-string v3, "home"''', '''    const-string v2, "default_base"
+
+    .line 228
+    .line 229
+    const-string v3, "hottest"''', 1)
+    replace_exact(ly4, '''    .line 335
+    instance-of p1, p1, Lid7;
+
+    .line 336
+    .line 337
+    const-string v2, "home"''', '''    .line 335
+    instance-of p1, p1, Lid7;
+
+    .line 336
+    .line 337
+    const-string v2, "hottest"''', 1)
+    # Migrate the legacy persisted default_base="home" to "hottest" so users
+    # updating from older builds also open on "Горячие" by default.
+    replace_exact(ly4, '''    .line 232
+    .line 233
+    .line 234
+    move-result-object p0
+
+    .line 235
+    if-eqz p0, :cond_14''', '''    .line 232
+    .line 233
+    .line 234
+    move-result-object p0
+
+    const-string v2, "home"
+    invoke-virtual {v2, p0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v2
+    if-nez v2, :fork_keep_base
+    const-string p0, "hottest"
+    :fork_keep_base
+
+    .line 235
+    if-eqz p0, :cond_14''', 1)
+
+    # Default content display is grid; reset appearance restores it as well.
+    v6 = DECODED / "smali_classes2/v6.smali"
+    replace_exact(v6, '''.method public final a()Ljava/lang/Object;
+    .locals 11''', '''.method public final a()Ljava/lang/Object;
+    .locals 15''', 1)
+    replace_exact(v6, '''    .line 354
+    const-string v0, "fade"
+
+    .line 355
+    .line 356
+    invoke-virtual {p0, v0}, Lqz7;->h0(Ljava/lang/String;)V''', '''    .line 354
+    const-string v0, "fade"
+
+    .line 355
+    .line 356
+    invoke-virtual {p0, v0}, Lqz7;->h0(Ljava/lang/String;)V
+
+    # Reset content display back to grid (browse_rows = false).
+    iget-object v11, p0, Lqz7;->c2:Lbd8;
+    const/4 v12, 0x0
+    invoke-static {v12}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+    move-result-object v13
+    const/4 v14, 0x0
+    invoke-virtual {v11, v14, v13}, Lbd8;->n(Ljava/lang/Object;Ljava/lang/Object;)Z
+    iget-object v11, p0, Lqz7;->M:Landroid/content/SharedPreferences;
+    invoke-interface {v11}, Landroid/content/SharedPreferences;->edit()Landroid/content/SharedPreferences$Editor;
+    move-result-object v11
+    const-string v12, "browse_rows"
+    const/4 v13, 0x0
+    invoke-interface {v11, v12, v13}, Landroid/content/SharedPreferences$Editor;->putBoolean(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;
+    move-result-object v11
+    invoke-interface {v11}, Landroid/content/SharedPreferences$Editor;->apply()V''', 1)
+
+    # Remove all VIP gating/labels and misleading "Требуется VIP" errors.
+    uy7 = DECODED / "smali_classes2/uy7.smali"
+    replace_smali_method(uy7, "public static l(Ljava/lang/String;Ljava/lang/String;Luq9;)Lba6;", """
+.method public static l(Ljava/lang/String;Ljava/lang/String;Luq9;)Lba6;
+    .locals 1
+
+    const/4 v0, 0x0
+
+    return-object v0
+.end method
+""")
+    ba6 = DECODED / "smali_classes2/ba6.smali"
+    replace_exact(ba6, smali_string("Требуется VIP для источника «"),
+                  smali_string("Источник «"), 1)
+    replace_exact(ba6, smali_string("» доступна только с Premium HDrezka"),
+                  smali_string("» сейчас недоступен"), 1)
+    cp9 = DECODED / "smali_classes2/cp9.smali"
+    replace_exact(cp9, smali_string("Videoseed доступен с VIP"),
+                  smali_string("Videoseed недоступен"), 1)
+    sa4 = DECODED / "smali_classes2/sa4.smali"
+    replace_exact(sa4, smali_string("Kinobox доступен с VIP"),
+                  smali_string("Kinobox недоступен"), 1)
+
+    hl6 = DECODED / "smali_classes2/hl6.smali"
+    replace_smali_method(hl6, "public static final f(ZLoe3;II)V", """
+.method public static final f(ZLoe3;II)V
+    .locals 0
+
+    return-void
+.end method
+""")
+    replace_smali_method(hl6, "public static final g(Ljava/lang/String;Lcd3;Lcd3;Loe3;I)V", """
+.method public static final g(Ljava/lang/String;Lcd3;Lcd3;Loe3;I)V
+    .locals 0
+
+    return-void
+.end method
+""")
+    replace_smali_method(hl6, "public static final o()Lnw3;", """
+.method public static final o()Lnw3;
+    .locals 1
+
+    const/4 v0, 0x0
+
+    return-object v0
+.end method
+""")
+    text = hl6.read_text()
+    lines = text.splitlines(keepends=True)
+    changed = 0
+    for i, line in enumerate(lines):
+        if line.startswith("    const-string v4,") and "VIP" in line:
+            nl = "\r\n" if line.endswith("\r\n") else "\n"
+            lines[i] = "    const/4 v4, 0x0" + nl
+            changed += 1
+    if changed != 2:
+        raise RuntimeError(f"Unexpected hl6 VIP messages: {changed}")
+    hl6.write_text("".join(lines))
+
+    ai6 = DECODED / "smali_classes2/ai6.smali"
+    replace_regex(ai6,
+                  r'(?s)    const-string v5, "VIP".*?invoke-static/range \{v4 \.\. v11\}, Lxu3;->a\([^\n]*\n',
+                  "    # VIP badge removed\n")
+
+    # Remove the GitHub Gist sync action and its dialog from the top bar of
+    # bookmarks/history screens (GitHub Sync was already removed from settings).
+    qh1 = DECODED / "smali_classes2/qh1.smali"
+    replace_smali_method(qh1, "public static final d(Lcd3;Lxd5;Lcd3;Loe3;II)V", """
+.method public static final d(Lcd3;Lxd5;Lcd3;Loe3;II)V
+    .locals 0
+
+    return-void
+.end method
+""")
+
+    # The PremiumApp destination (VIP purchase/status screen) is removed.
+    rk6 = DECODED / "smali_classes2/rk6.smali"
+    replace_smali_method(rk6, "public static final a(Lcd3;Loe3;I)V", """
+.method public static final a(Lcd3;Loe3;I)V
+    .locals 0
+
+    return-void
+.end method
+""")
+
+    remove_remote_devices_feature()
+
+
+def _stub_smali_class(path):
+    """Keep headers, fields, constructors, equals/hashCode/toString and static
+    initializers, but replace all other method bodies with inert stubs."""
+    lines = path.read_text().splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.startswith(".method "):
+            out.append(line)
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and not lines[j].startswith(".end method"):
+            j += 1
+        block = lines[i:j + 1]
+        header = line.rstrip("\r\n")
+        if " abstract " in header or " native " in header:
+            out.extend(block)
+            i = j + 1
+            continue
+        before = header[len(".method "):]
+        paren = before.find("(")
+        name = before[:paren].split()[-1] if paren >= 0 else before.split()[-1]
+        ret = header[header.rfind(")") + 1:].strip()
+        if name in ("<init>", "<clinit>", "equals", "hashCode", "toString"):
+            out.extend(block)
+        else:
+            if ret == "V":
+                body = "    .locals 0\n\n    return-void\n"
+            elif ret in ("J", "D"):
+                body = "    .locals 2\n\n    const-wide/16 v0, 0x0\n\n    return-wide v0\n"
+            elif ret == "F":
+                body = "    .locals 1\n\n    const/4 v0, 0x0\n\n    return v0\n"
+            elif ret in ("I", "Z", "B", "C", "S"):
+                body = "    .locals 1\n\n    const/4 v0, 0x0\n\n    return v0\n"
+            else:
+                body = "    .locals 1\n\n    const/4 v0, 0x0\n\n    return-object v0\n"
+            out.append(header + "\n")
+            out.append(body)
+            out.append(".end method\n")
+        i = j + 1
+    path.write_text("".join(out))
+
+
+def remove_remote_devices_feature():
+    # Local-device discovery/control and its Compose UI become inert. Keep
+    # shared coroutine/server classes (t99, p64, hr4, dr4, ...) intact: they
+    # also power the local webview pages and otherwise crash Compose flows.
+    for name in ("ic9", "wd4"):
+        path = next(DECODED.glob(f"smali*/{name}.smali"))
+        _stub_smali_class(path)
+
+    # Leftover GitHub/remote sync dialog (including the "Устройства в сети"
+    # device list in its nested tg3 lambda) is removed.
+    un1 = DECODED / "smali_classes2/un1.smali"
+    replace_smali_method(un1, "public static final a(ZLjg3;ZZLjava/lang/String;Lu11;Lls8;ZLa83;La83;Led3;Led3;Lcd3;Lcd3;Led3;Lcd3;Loe3;I)V", """
+.method public static final a(ZLjg3;ZZLjava/lang/String;Lu11;Lls8;ZLa83;La83;Led3;Led3;Lcd3;Lcd3;Led3;Lcd3;Loe3;I)V
+    .locals 0
+
+    return-void
+.end method
+""")
+
+    # Keep the local webview content server for mirrors/promo/news/proxy,
+    # but remove all remote-panel / pairing routes from the allowed path sets.
+    hr4 = DECODED / "smali_classes2/hr4.smali"
+    hr4_routes = {
+        'const-string v4, "/remote"': 'const-string v4, "/__disabled/remote"',
+        'const-string v2, "/panel"': 'const-string v2, "/__disabled/panel"',
+        'const-string v3, "/logout"': 'const-string v3, "/__disabled/logout"',
+        'const-string v4, "/torrent-presets"': 'const-string v4, "/__disabled/torrent-presets"',
+        'const-string v5, "/browser-key"': 'const-string v5, "/__disabled/browser-key"',
+        'const-string v6, "/check"': 'const-string v6, "/__disabled/check"',
+        'const-string v7, "/login"': 'const-string v7, "/__disabled/login"',
+        'const-string v8, "/mirror"': 'const-string v8, "/__disabled/mirror"',
+    }
+    hr4_text = hr4.read_text()
+    for old_line, new_line in hr4_routes.items():
+        if hr4_text.count(old_line) < 1:
+            raise RuntimeError(f"Missing hr4 route line: {old_line}")
+        hr4_text = hr4_text.replace(old_line, new_line, 1)
+    hr4.write_text(hr4_text)
+
+    # LocalDevices route content and device-pairing overlay become no-ops.
+    sz9 = DECODED / "smali_classes2/sz9.smali"
+    replace_smali_method(sz9, "public static final m(Lcd3;Loe3;I)V", """
+.method public static final m(Lcd3;Loe3;I)V
+    .locals 0
+
+    return-void
+.end method
+""")
+
+    # Remove the "Устройства в сети" entry from the main settings grid.
+    nd6 = DECODED / "smali_classes2/nd6.smali"
+    replace_regex(nd6,
+                  r"(?s)    sget-object v9, Lic9;->n:Lc37;\n.*?    move-result-object v33\n",
+                  "    move/from16 v32, v6\n    const/16 v33, 0x0\n")
+    replace_regex(nd6,
+                  r"(?s)    \.line 2000\n    new-instance v9, Lpp7;.*?    invoke-virtual \{v6, v9\}, Lnm4;->add\(Ljava/lang/Object;\)Z\n",
+                  "")
+
+    # Remove network-transfer buttons from bookmarks/history dialogs.
+    m = DECODED / "smali_classes2/m.smali"
+    replace_exact(m, smali_string("Обменяйтесь закладками с устройством в локальной сети или сохраните их в файл."),
+                  smali_string("Сохраните закладки в файл или загрузите их из файла."), 1)
+    replace_regex(m,
+                  r'(?s)    const-string v20, ' + re.escape(smali_string("Устройства в сети")) +
+                  r'.*?    invoke-static/range \{v20 \.\. v28\}, Ldu5;->g\([^\n]*\n',
+                  "    # remote devices transfer button removed\n")
+    m6 = DECODED / "smali_classes2/m6.smali"
+    replace_exact(m6, smali_string("Обменяйтесь историей с устройством в одной сети или сохраните её в файл."),
+                  smali_string("Сохраните историю в файл или загрузите её из файла."), 1)
+    replace_regex(m6,
+                  r'(?s)    const-string v8, ' + re.escape(smali_string("Устройства в сети")) +
+                  r'.*?    invoke-static/range \{v8 \.\. v16\}, Ldu5;->g\([^\n]*\n',
+                  "    # remote devices transfer button removed\n")
+
+    # Strip remaining user-visible remote-devices labels from legacy screens.
+    for rel in ("smali_classes2/ed1.smali", "smali_classes2/tg3.smali",
+                "smali_classes2/if8.smali", "smali_classes2/kp4.smali",
+                "smali_classes2/un1.smali"):
+        path = DECODED / rel
+        text = path.read_text()
+        text = text.replace(smali_string("Устройства в сети"), smali_string(""))
+        path.write_text(text)
+
+    # Remote transfer state machine still had a "Устройства в сети" hint in
+    # an error message; make the wording neutral.
+    yp0 = DECODED / "smali_classes2/yp0.smali"
+    replace_exact(yp0, smali_string("Нет связи. Откройте «Устройства в сети» на втором устройстве."),
+                  smali_string("Нет связи со вторым устройством."), 1)
+
+    # Remove remote-control screen entry points in dx9. The local-network
+    # permission prompt stays for embedded web pages, without the devices label.
+    dx9 = DECODED / "smali_classes2/dx9.smali"
+    dx9_text = dx9.read_text()
+    dx9_text = dx9_text.replace(smali_string("Устройства в сети"),
+                                smali_string("Локальная сеть"))
+    dx9_text = dx9_text.replace(smali_string("Разрешите поиск устройств в локальной сети."),
+                                smali_string("Разрешите доступ к локальной сети для встроенных страниц."))
+    dx9.write_text(dx9_text)
+    replace_smali_method(dx9, "public static final S(Lu42;)Ljava/lang/String;", """
+.method public static final S(Lu42;)Ljava/lang/String;
+    .locals 1
+
+    const-string v0, ""
+
+    return-object v0
+.end method
+""")
+    replace_smali_method(dx9, "public static final e(Lcc9;Loe3;I)V", """
+.method public static final e(Lcc9;Loe3;I)V
+    .locals 0
+
+    return-void
+.end method
+""")
+    replace_smali_method(dx9, "public static final i(Lq42;Lcd3;Loe3;I)V", """
+.method public static final i(Lq42;Lcd3;Loe3;I)V
+    .locals 0
+
+    return-void
+.end method
+""")
+    replace_smali_method(dx9, "public static final j(Lt42;Lel5;Lq42;Lv36;ZZ)V", """
+.method public static final j(Lt42;Lel5;Lq42;Lv36;ZZ)V
+    .locals 0
+
+    return-void
+.end method
+""")
+    replace_smali_method(dx9, "public static final t0(Ls77;Lq42;ZZLyk1;)Ljava/lang/Object;", """
+.method public static final t0(Ls77;Lq42;ZZLyk1;)Ljava/lang/Object;
+    .locals 1
+
+    const/4 v0, 0x0
+
+    return-object v0
+.end method
+""")
 
 def patch():
     manifest = DECODED / "AndroidManifest.xml"
