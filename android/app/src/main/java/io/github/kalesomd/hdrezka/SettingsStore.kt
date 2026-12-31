@@ -123,9 +123,9 @@ class SettingsStore(context: Context) {
             prefs.edit().putString(KEY_LAST_MIRROR, value).apply()
         }
 
-    /** Режим холодного старта (FR-13): постоянные ID, по умолчанию «Как раньше». */
+    /** Режим холодного старта (FR-13): для новых установок открываем главную. */
     var startDestination: String
-        get() = StartDestination.sanitize(prefs.getString(KEY_START_DESTINATION, StartDestination.LEGACY))
+        get() = StartDestination.sanitize(prefs.getString(KEY_START_DESTINATION, StartDestination.HOME))
         set(value) {
             prefs.edit().putString(KEY_START_DESTINATION, StartDestination.sanitize(value)).apply()
         }

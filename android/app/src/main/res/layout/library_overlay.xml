@@ -26,6 +26,8 @@
 
             <Button
                 android:id="@+id/library_back"
+                android:background="@drawable/bg_action_button"
+                android:textColor="@color/white"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
                 android:minWidth="92dp"
@@ -46,6 +48,8 @@
 
             <Button
                 android:id="@+id/library_action"
+                android:background="@drawable/bg_action_button"
+                android:textColor="@color/white"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
                 android:minWidth="110dp"

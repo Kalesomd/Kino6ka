@@ -90,6 +90,16 @@ class SettingsStoreInstrumentedTest {
     }
 
     @Test
+    fun startDestinationDefaultsHomeForFreshInstallAndPersistsLegacy() {
+        val fresh = SettingsStore(context)
+        assertEquals(StartDestination.HOME, fresh.startDestination)
+        fresh.startDestination = StartDestination.LEGACY
+        assertEquals(StartDestination.LEGACY, SettingsStore(context).startDestination)
+        fresh.startDestination = "broken"
+        assertEquals(StartDestination.LEGACY, SettingsStore(context).startDestination)
+    }
+
+    @Test
     fun playbackPreferencesDefaultsPersistAndSanitize() {
         val fresh = SettingsStore(context)
         assertEquals("auto", fresh.qualityPreference)

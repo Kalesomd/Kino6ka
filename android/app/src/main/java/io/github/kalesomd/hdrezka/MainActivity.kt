@@ -613,6 +613,32 @@ class MainActivity : AppCompatActivity() {
             return super.dispatchKeyEvent(event)
         }
         if (libraryScreen != LibraryScreen.NONE) {
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_UP) &&
+                (libraryScreen == LibraryScreen.HISTORY || libraryScreen == LibraryScreen.FAVORITES)
+            ) {
+                val focused = currentFocus
+                val row = focused?.let { libraryList.getPositionForView(it) } ?: -1
+                if (row >= 0) {
+                    val next = row + if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
+                    if (next >= (libraryAdapter?.count ?: 0)) return true
+                    if (next < 0) {
+                        libraryBack.requestFocus()
+                        return true
+                    }
+                    val focusId = focused?.id ?: R.id.library_item_main
+                    libraryList.setSelection(next)
+                    libraryList.post {
+                        val child = libraryList.getChildAt(next - libraryList.firstVisiblePosition)
+                        val target = child?.findViewById<View>(focusId)
+                            ?.takeIf { it.visibility == View.VISIBLE && it.isEnabled }
+                            ?: child?.findViewById(R.id.library_item_main)
+                        target?.requestFocus()
+                    }
+                    return true
+                }
+            }
             return super.dispatchKeyEvent(event)
         }
         if (errorView.isVisible) return super.dispatchKeyEvent(event)
@@ -1071,7 +1097,7 @@ class MainActivity : AppCompatActivity() {
         }
         search.setOnClickListener {
             closeDrawer()
-            showSearchDialog()
+            focusSearch()
         }
         home.setOnClickListener {
             closeDrawer()
@@ -2635,6 +2661,7 @@ class MainActivity : AppCompatActivity() {
             onActions = { pos -> onLibraryRowActions(pos) },
         )
         libraryList.adapter = libraryAdapter
+        libraryList.itemsCanFocus = true
         libraryList.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScroll(
                 view: AbsListView?,
@@ -4205,6 +4232,8 @@ class MainActivity : AppCompatActivity() {
             ) { result ->
                 if (result?.contains("true") == true) {
                     webView.postDelayed({ showKeyboard() }, 120)
+                } else {
+                    showSearchDialog()
                 }
             }
         }, 260)
