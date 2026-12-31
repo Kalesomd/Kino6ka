@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,8 +21,15 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10036"
-FORK_VERSION_NAME = "1.3.1"
+FORK_VERSION_CODE = "10037"
+FORK_VERSION_NAME = "1.3.2"
+APP_NAME = "HD-Rezka"
+BRANDING = ROOT / "tools/rezkatv-fork/assets/branding.png"
+OUR_FOREGROUND = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"
+OUR_BANNER = ROOT / "android/app/src/main/res/drawable-xhdpi/banner.png"
+FOCUS_ORANGE = -129536213647360  # 0xFFFF8A3000000000, Compose sRGB Color
+COLOR_WHITE = -4294967296       # 0xFFFFFFFF00000000
+COLOR_BLACK = -72057594037927936  # 0xFF00000000000000
 
 
 def run(*args, env=None):
@@ -39,6 +47,261 @@ def smali_string(value):
     return json.dumps(value, ensure_ascii=True)
 
 
+def replace_regex(path, pattern, replacement):
+    text = path.read_text()
+    updated, count = re.subn(pattern, replacement, text, count=1, flags=re.S)
+    if count != 1:
+        raise RuntimeError(f"Unexpected {path.name}: regex matched {count} times: {pattern!r}")
+    path.write_text(updated)
+
+
+def replace_smali_method(path, method_header, body):
+    lines = path.read_text().splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.startswith(f".method {method_header}")]
+    if len(starts) != 1:
+        raise RuntimeError(f"Unexpected {path.name}: {len(starts)} methods {method_header}")
+    start = starts[0]
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith(".end method"))
+    lines[start:end + 1] = [body.strip("\n") + "\n"]
+    path.write_text("".join(lines))
+
+
+def resize_png(src, dst, width, height):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    for old in (dst.with_suffix(".webp"), dst.with_suffix(".png")):
+        if old.exists():
+            old.unlink()
+    subprocess.run(["sips", "-z", str(height), str(width), str(src), "--out", str(dst)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def patch_icons_and_branding():
+    """Replace all launcher/banner/splash icons with our own HD-Rezka artwork."""
+    res = DECODED / "res"
+    densities = {"mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432}
+    for density, size in densities.items():
+        for name in ("ic_launcher_foreground", "ic_launcher_alt_foreground"):
+            resize_png(OUR_FOREGROUND, res / f"mipmap-{density}/{name}.png", size, size)
+
+    for name in ("ic_banner_foreground", "ic_banner_alt_foreground"):
+        resize_png(OUR_BANNER, res / f"mipmap-xhdpi/{name}.png", 320, 180)
+
+    for name in ("icon", "icon_1"):
+        for old in (res / f"drawable-nodpi/{name}.webp", res / f"drawable-nodpi/{name}.png"):
+            if old.exists():
+                old.unlink()
+        shutil.copy2(OUR_FOREGROUND, res / f"drawable-nodpi/{name}.png")
+
+    shutil.copy2(BRANDING, res / "drawable-nodpi/branding.png")
+
+    for path in res.glob("mipmap-anydpi*/ic_launcher*.xml"):
+        text = path.read_text()
+        text = text.replace('android:inset="12.0%"', 'android:inset="18.0%"')
+        path.write_text(text)
+
+    colors = res / "values/colors.xml"
+    text = colors.read_text()
+    text = text.replace('<color name="ic_banner_background">@color/splash_background</color>',
+                        '<color name="ic_banner_background">#000000</color>')
+    text = text.replace('<color name="ic_launcher_background">@color/splash_background</color>',
+                        '<color name="ic_launcher_background">#000000</color>')
+    colors.write_text(text)
+
+    strings = res / "values/strings.xml"
+    text = strings.read_text()
+    text = text.replace('<string name="app_name">RezkaTV</string>',
+                        '<string name="app_name">HD-Rezka</string>')
+    strings.write_text(text)
+
+
+def patch_fork_ui():
+    # App name everywhere visible.
+    manifest = DECODED / "AndroidManifest.xml"
+    text = manifest.read_text()
+    text = text.replace('android:label="RezkaTV A Fork"', f'android:label="{APP_NAME}"')
+    manifest.write_text(text)
+
+    # Public offer item is removed from the settings list (not merely hidden).
+    nd6 = DECODED / "smali_classes2/nd6.smali"
+    lines = nd6.read_text().splitlines(keepends=True)
+    terms = next(i for i, line in enumerate(lines) if 'const-string v20, "terms"' in line)
+    add = next(i for i in range(terms, min(terms + 120, len(lines)))
+               if "invoke-virtual {v6, v0}, Lnm4;->add(Ljava/lang/Object;)Z" in lines[i])
+    nl = "\r\n" if lines[add].endswith("\r\n") else "\n"
+    lines[add] = "    # removed public offer settings item" + nl
+    nd6.write_text("".join(lines))
+    replace_exact(nd6, smali_string("Вход, зеркала, синхронизация, сеть"),
+                  smali_string("Вход, зеркала, сеть"), 1)
+
+    # Remove VIP and GitHub Sync rows from "Account & Network" (first two list items in g6).
+    g6 = DECODED / "smali_classes2/g6.smali"
+    lines = g6.read_text().splitlines(keepends=True)
+    removed = 0
+    for i, line in enumerate(lines):
+        if removed < 2 and "invoke-static {v1, v2, v3, v5}, Lri4;->o0(Lri4;Ljava/lang/String;Ltd3;I)V" in line:
+            nl = "\r\n" if line.endswith("\r\n") else "\n"
+            lines[i] = ("    # removed VIP item" if removed == 0 else "    # removed GitHub Sync item") + nl
+            removed += 1
+    if removed != 2:
+        raise RuntimeError(f"Expected 2 Account & Network rows to remove, got {removed}")
+    g6.write_text("".join(lines))
+
+    # Global VIP bypass: every access/feature check succeeds without a subscription.
+    cq = DECODED / "smali_classes2/cq.smali"
+    replace_exact(cq, "    .line 14\n    iput-boolean p6, p0, Lcq;->f:Z",
+                  "    .line 14\n    const/4 p6, 0x1\n    iput-boolean p6, p0, Lcq;->f:Z", 1)
+    replace_exact(cq, "    .line 18\n    iput-boolean p8, p0, Lcq;->h:Z",
+                  "    .line 18\n    const/4 p8, 0x0\n    iput-boolean p8, p0, Lcq;->h:Z", 1)
+    bq = DECODED / "smali_classes2/bq.smali"
+    replace_exact(bq, "    iput-object v0, p0, Lbq;->f:Ljava/lang/String;\n\n    return-void",
+                  "    const/4 v1, 0x0\n    iput-boolean v1, p0, Lbq;->b:Z\n    iput-object v0, p0, Lbq;->f:Ljava/lang/String;\n\n    return-void", 1)
+    replace_exact(bq, ":goto_6\n    iput-object p1, p0, Lbq;->f:Ljava/lang/String;",
+                  ":goto_6\n    const/4 v1, 0x0\n    iput-boolean v1, p0, Lbq;->b:Z\n    iput-object p1, p0, Lbq;->f:Ljava/lang/String;", 1)
+    replace_smali_method(cq, "public final b()Z", """
+.method public final b()Z
+    .locals 1
+
+    const/4 p0, 0x1
+
+    return p0
+.end method
+""")
+    replace_smali_method(cq, "public final c(Ljava/lang/String;)Z", """
+.method public final c(Ljava/lang/String;)Z
+    .locals 1
+
+    const/4 p0, 0x1
+
+    return p0
+.end method
+""")
+    replace_smali_method(cq, "public final f()Ldq;", """
+.method public final f()Ldq;
+    .locals 1
+
+    sget-object p0, Ldq;->G:Ldq;
+
+    return-object p0
+.end method
+""")
+    replace_smali_method(cq, "public final h()Ljava/util/Map;", """
+.method public final h()Ljava/util/Map;
+    .locals 1
+
+    iget-object p0, p0, Lcq;->e:Ljava/util/Map;
+
+    return-object p0
+.end method
+""")
+    replace_smali_method(cq, "public final i()Z", """
+.method public final i()Z
+    .locals 1
+
+    const/4 p0, 0x1
+
+    return p0
+.end method
+""")
+    replace_smali_method(cq, "public final j()Lxr;", """
+.method public final j()Lxr;
+    .locals 1
+
+    sget-object p0, Lxr;->G:Lxr;
+
+    return-object p0
+.end method
+""")
+    replace_smali_method(cq, "public final l()Z", """
+.method public final l()Z
+    .locals 1
+
+    const/4 p0, 0x1
+
+    return p0
+.end method
+""")
+
+    # No VIP badge on player controls / no "· VIP" suffix on intro skip toggle.
+    ai6 = DECODED / "smali_classes2/ai6.smali"
+    replace_exact(ai6, "if-eqz v24, :cond_14", "goto :cond_14", 1)
+    p66 = DECODED / "smali_classes2/p66.smali"
+    replace_exact(p66, r' \u00b7 VIP"', '"', 1)
+
+    # User-facing remote-control prompts use the new app name.
+    for name in ("si0", "i5", "kp4"):
+        path = DECODED / f"smali_classes2/{name}.smali"
+        text = path.read_text()
+        text = text.replace(" RezkaTV ", " HD-Rezka ").replace(" RezkaTV.", " HD-Rezka.")
+        path.write_text(text)
+
+    # Remove residual purple defaults from custom theme state and the embedded remote-control page.
+    for rel_path in ("smali/qz7.smali", "smali_classes2/v6.smali", "smali_classes2/gv0.smali"):
+        path = DECODED / rel_path
+        text = path.read_text()
+        text = text.replace("0xff6750a4L", "0xffffffffL").replace("0xff625b71L", "0xffffffffL")
+        path.write_text(text)
+    web = DECODED / "smali_classes2/hr4.smali"
+    web_replacements = [
+        ("--primary: #6750a4;", "--primary: #ffffff;"),
+        ("--light: #eaddff;", "--light: #ffffff;"),
+        ("#30273f", "#242428"),
+        ("h1 span, .btn-text, summary { color: #d0bcff }", "h1 span, .btn-text, summary { color: #ffffff }"),
+        (":focus-visible { outline: 2px solid #d0bcff; outline-offset: -2px }",
+         ":focus-visible { outline: 2px solid #ff8a30; outline-offset: -2px }"),
+        ("nav [aria-pressed=true], #remote-ok { color: #21005d; background: var(--light) }",
+         "nav [aria-pressed=true], #remote-ok { color: #171619; background: #ffffff }"),
+        ("background: var(--light); color: #21005d;", "background: var(--light); color: #171619;"),
+        (".active .url-text { color: #d0bcff; font-weight: bold }",
+         ".active .url-text { color: #ffffff; font-weight: bold }"),
+        ("border-left: 12px solid white;", "border-left: 12px solid #171619;"),
+        ("accent-color: #d0bcff;", "accent-color: #ff8a30;"),
+        (".primary, #remote-play, .btn-icon { background: var(--primary); color: white }",
+         ".primary, #remote-play, .btn-icon { background: var(--primary); color: #171619 }"),
+        ("#322f38", "#2b2b2f"),
+        ("#39353f", "#3a3a3e"),
+    ]
+    web_text = web.read_text()
+    for old, replacement in web_replacements:
+        if old not in web_text:
+            raise RuntimeError(f"Missing remote page color fragment: {old!r}")
+        web_text = web_text.replace(old, replacement)
+    web.write_text(web_text)
+
+    # White icons/badges instead of Material purple; orange TV focus ring instead of purple/white.
+    v91 = DECODED / "smali_classes2/v91.smali"
+    palette_overrides = [
+        ("a", COLOR_WHITE), ("b", COLOR_BLACK), ("c", COLOR_WHITE), ("d", COLOR_WHITE),
+        ("e", COLOR_WHITE), ("f", COLOR_WHITE), ("g", COLOR_WHITE), ("h", COLOR_WHITE),
+        ("i", COLOR_BLACK), ("j", COLOR_WHITE), ("k", COLOR_BLACK), ("l", COLOR_WHITE),
+        ("m", COLOR_WHITE), ("K", COLOR_WHITE), ("L", COLOR_WHITE), ("M", COLOR_BLACK),
+        ("N", COLOR_BLACK), ("O", COLOR_WHITE), ("P", COLOR_WHITE), ("Q", COLOR_BLACK),
+        ("R", COLOR_BLACK), ("S", COLOR_WHITE), ("T", COLOR_WHITE), ("U", COLOR_BLACK),
+        ("V", COLOR_BLACK),
+    ]
+    override_lines = []
+    for field, value in palette_overrides:
+        override_lines.append(f"    const-wide p1, {value}L\n    iput-wide p1, p0, Lv91;->{field}:J")
+    replace_exact(v91, "    .line 49\n    iput-wide p1, p0, Lv91;->V:J\n\n    return-void",
+                  "    .line 49\n    iput-wide p1, p0, Lv91;->V:J\n\n" + "\n".join(override_lines) + "\n\n    return-void", 1)
+    ne5 = DECODED / "smali_classes2/ne5.smali"
+    replace_smali_method(ne5, "public static final b(JLoe3;)J", f"""
+.method public static final b(JLoe3;)J
+    .locals 2
+
+    const-wide v0, {FOCUS_ORANGE}L
+
+    return-wide v0
+.end method
+""")
+    replace_regex(ne5,
+                  r"sget-object v10, Lfx4;->a:Lgh2;.*?iget-wide v10, v10, Lv91;->a:J",
+                  f"const-wide v10, {FOCUS_ORANGE}L")
+    replace_exact(DECODED / "res/drawable/tv_focus.xml",
+                  '<stroke android:width="3.0dp" android:color="#ff6200ee" />',
+                  '<stroke android:width="3.0dp" android:color="#ffff8a30" />', 1)
+
+
+
 def patch():
     manifest = DECODED / "AndroidManifest.xml"
     content = manifest.read_text()
@@ -47,7 +310,7 @@ def patch():
         content = content.replace(f'"{OLD_PACKAGE}{suffix}"', f'"{NEW_PACKAGE}{suffix}"')
     content = content.replace('android:taskAffinity="rezkatv.web.app.main"',
                               f'android:taskAffinity="{NEW_PACKAGE}.main"')
-    content = content.replace('android:label="@string/app_name"', 'android:label="RezkaTV A Fork"')
+    content = content.replace('android:label="@string/app_name"', f'android:label="{APP_NAME}"')
     manifest.write_text(content)
 
     for path in DECODED.glob("smali*/**/*.smali"):
@@ -71,6 +334,9 @@ def patch():
         updated = text.replace("apprezkatv1/apprezkatv", UPSTREAM_REPO)
         if updated != text:
             path.write_text(updated)
+
+    patch_icons_and_branding()
+    patch_fork_ui()
 
     # Both AdConfig constructors must force isEnabled=false, including config from the server.
     ad_config = DECODED / "smali_classes2/a9.smali"
@@ -154,6 +420,8 @@ def signing_env():
     if not key.is_absolute():
         key = (ROOT / "android" / key).resolve()
     env = os.environ.copy()
+    if "JAVA_HOME" not in env and Path("/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home").exists():
+        env["JAVA_HOME"] = "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home"
     env["HDREZKA_KS_PASSWORD"] = props["storePassword"]
     env["HDREZKA_KEY_PASSWORD"] = props["keyPassword"]
     return key, props["keyAlias"], env
@@ -170,7 +438,7 @@ def main():
     run(str(build_tools / "apksigner"), "sign", "--ks", str(key),
         "--ks-key-alias", alias, "--ks-pass", "env:HDREZKA_KS_PASSWORD",
         "--key-pass", "env:HDREZKA_KEY_PASSWORD", "--out", str(OUTPUT), str(ALIGNED), env=env)
-    run(str(build_tools / "apksigner"), "verify", "--verbose", str(OUTPUT))
+    run(str(build_tools / "apksigner"), "verify", "--verbose", str(OUTPUT), env=env)
     print(OUTPUT)
 
 
