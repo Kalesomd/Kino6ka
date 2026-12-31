@@ -21,8 +21,8 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10039"
-FORK_VERSION_NAME = "1.3.4"
+FORK_VERSION_CODE = "10040"
+FORK_VERSION_NAME = "1.3.5"
 APP_NAME = "HD-Rezka"
 BRANDING = ROOT / "tools/rezkatv-fork/assets/branding.png"
 OUR_FOREGROUND = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png"
@@ -444,6 +444,169 @@ def patch_fork_ui():
     .line 328
     const v3, 0x3f666666    # 0.9f
     invoke-virtual {p0, v3}, Lqz7;->a1(F)V""", 1)
+
+    # Top menu: replace the first "Категория" popup with inline tabs
+    # Каталог / Новинки / Горячие.
+    (DECODED / "smali_classes2/ForkCatalogTab.smali").write_text(""".class public final LForkCatalogTab;
+.super Ljava/lang/Object;
+
+# interfaces
+.implements Lcd3;
+
+# instance fields
+.field private final a:Led3;
+
+.field private final b:Ljava/lang/String;
+
+.method public constructor <init>(Led3;Ljava/lang/String;)V
+    .locals 0
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, LForkCatalogTab;->a:Led3;
+
+    iput-object p2, p0, LForkCatalogTab;->b:Ljava/lang/String;
+
+    return-void
+.end method
+
+.method public final a()Ljava/lang/Object;
+    .locals 2
+
+    iget-object v0, p0, LForkCatalogTab;->a:Led3;
+
+    iget-object v1, p0, LForkCatalogTab;->b:Ljava/lang/String;
+
+    invoke-interface {v0, v1}, Led3;->b(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static final tab(Ljava/lang/String;Lcd3;ZLoe3;)V
+    .locals 32
+
+    move-object/from16 v2, p0
+
+    sget-object v3, Lud5;->F:Lud5;
+
+    move-object/from16 v4, p1
+
+    const/4 v5, 0x0
+
+    const/4 v6, 0x0
+
+    move/from16 v7, p2
+
+    const/4 v8, 0x0
+
+    const/4 v9, 0x0
+
+    const/4 v10, 0x0
+
+    const-wide/16 v11, 0x0
+
+    const/4 v13, 0x0
+
+    const/4 v14, 0x0
+
+    const/4 v15, 0x0
+
+    const/16 v16, 0x0
+
+    const-wide/16 v17, 0x0
+
+    const-wide/16 v19, 0x0
+
+    const/16 v21, 0x0
+
+    const/16 v22, 0x0
+
+    const/16 v23, 0x0
+
+    const/16 v24, 0x0
+
+    const/16 v25, 0x0
+
+    const/16 v26, 0x0
+
+    move-object/from16 v27, p3
+
+    const/16 v28, 0x0
+
+    const/16 v29, 0x0
+
+    const/16 v30, 0x0
+
+    const v31, 0x7fffd0
+
+    invoke-static/range {v2 .. v31}, Lt24;->e(Ljava/lang/String;Lxd5;Lcd3;ZZZLnw3;Lnw3;Ljava/lang/String;JLdu8;ZZLcd3;JJZLm91;ILdd2;Ljava/lang/String;Lsd3;Loe3;IIII)V
+
+    return-void
+.end method
+""")
+    oc9 = DECODED / "smali_classes2/oc9.smali"
+    replace_exact(oc9,
+                  ".method public static final b(Laq0;Lfq0;ZZLed3;Loe3;I)V\n    .locals 45",
+                  ".method public static final b(Laq0;Lfq0;ZZLed3;Loe3;I)V\n    .locals 65", 1)
+    tabs = []
+    for cat_id, title in (("home", "Каталог"), ("new", "Новинки"), ("hottest", "Горячие")):
+        tabs.append(f'''    const-string v49, {smali_string(cat_id)}
+    new-instance v50, LForkCatalogTab;
+    move-object/from16 v51, v16
+    move-object/from16 v52, v49
+    invoke-direct/range {{v50 .. v52}}, LForkCatalogTab;-><init>(Led3;Ljava/lang/String;)V
+    move-object/from16 v53, v50
+    move-object/from16 v51, v15
+    move-object/from16 v52, v49
+    invoke-interface/range {{v51 .. v52}}, Ljava/util/Set;->contains(Ljava/lang/Object;)Z
+    move-result v47
+    const-string v45, {smali_string(title)}
+    move-object/from16 v46, v53
+    move-object/from16 v48, v28
+    invoke-static/range {{v45 .. v48}}, LForkCatalogTab;->tab(Ljava/lang/String;Lcd3;ZLoe3;)V''')
+    old_tabs = '''    .line 1657
+    move-object v15, v9
+
+    .line 1658
+    move v9, v7
+
+    .line 1659
+    invoke-static/range {v13 .. v31}, Luo5;->a(Ljava/lang/String;Ljava/util/List;Ljava/util/Set;Led3;Lxd5;ZLcd3;Laj4;La83;ZLjava/util/List;Ljava/lang/String;Led3;Ljava/util/Map;ZLoe3;III)V'''
+    new_tabs = '''    .line 1657
+    move-object v15, v9
+
+    .line 1658
+    move v9, v7
+
+    # inline category tabs instead of popup
+''' + "\n".join(tabs)
+    replace_exact(oc9, old_tabs, new_tabs, 1)
+
+    # Same inline tabs for the TV filter row (kg0 case 1).
+    kg0 = DECODED / "smali_classes2/kg0.smali"
+    replace_exact(kg0,
+                  ".method public final e(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n    .locals 55",
+                  ".method public final e(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n    .locals 70", 1)
+    tv_tabs = []
+    for cat_id, title in (("home", "Каталог"), ("new", "Новинки"), ("hottest", "Горячие")):
+        tv_tabs.append(f'''    const-string v59, {smali_string(cat_id)}
+    new-instance v55, LForkCatalogTab;
+    move-object/from16 v56, v25
+    move-object/from16 v57, v59
+    invoke-direct/range {{v55 .. v57}}, LForkCatalogTab;-><init>(Led3;Ljava/lang/String;)V
+    move-object/from16 v60, v55
+    move-object/from16 v56, v24
+    move-object/from16 v57, v59
+    invoke-interface/range {{v56 .. v57}}, Ljava/util/Set;->contains(Ljava/lang/Object;)Z
+    move-result v57
+    const-string v55, {smali_string(title)}
+    move-object/from16 v56, v60
+    move-object/from16 v58, v37
+    invoke-static/range {{v55 .. v58}}, LForkCatalogTab;->tab(Ljava/lang/String;Lcd3;ZLoe3;)V''')
+    old_tv = "    invoke-static/range {v22 .. v40}, Luo5;->a(Ljava/lang/String;Ljava/util/List;Ljava/util/Set;Led3;Lxd5;ZLcd3;Laj4;La83;ZLjava/util/List;Ljava/lang/String;Led3;Ljava/util/Map;ZLoe3;III)V"
+    replace_exact(kg0, old_tv, "\n".join(tv_tabs), 1)
 
 
 
