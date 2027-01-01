@@ -21,8 +21,8 @@ OUTPUT = WORK / "rezkatv-a-fork.apk"
 OLD_PACKAGE = "rezkatv.web.app"
 NEW_PACKAGE = "io.github.kalesomd.hdrezka"
 UPSTREAM_REPO = "Kalesomd/Kino6ka"
-FORK_VERSION_CODE = "10042"
-FORK_VERSION_NAME = "1.3.7"
+FORK_VERSION_CODE = "10043"
+FORK_VERSION_NAME = "1.3.8"
 APP_NAME = "Kino6ka"
 ABOUT_TITLE = "KINO6KA"
 ICON_ROUND = ROOT / "Logo.png"
@@ -1135,6 +1135,129 @@ def remove_remote_devices_feature():
 .end method
 """)
 
+
+def patch_quality_unlock():
+    # Keep the site's own quality labels instead of shifting 1080p -> 720p -> 480p -> 360p -> 240p.
+    # Premium-only streams stay filtered unless the site account is actually premium: without a
+    # subscription the server returns a 60-second Premium promo for those URLs, not the movie.
+    streams = DECODED / "smali_classes2/sd7.smali"
+    replace_exact(streams, """    .line 330
+    :goto_8
+    const-string v10, "1080p Ultra"
+
+    .line 331
+    .line 332
+    invoke-static {v5, v10, v9}, Ljg8;->X(Ljava/lang/String;Ljava/lang/String;Z)Z
+
+    .line 333
+    .line 334
+    .line 335
+    move-result v10
+
+    .line 336
+    const-string v13, "1080p"
+
+    .line 337
+    .line 338
+    if-eqz v10, :cond_11
+
+    .line 339
+    .line 340
+    move-object/from16 v17, v13
+
+    .line 341
+    .line 342
+    goto :goto_a
+
+    .line 343
+    :cond_11
+""", "    .line 330\n    :goto_8\n", 1)
+    replace_exact(streams, "    :cond_12\n    move-object/from16 v17, v12",
+                  "    :cond_12\n    move-object/from16 v17, v10", 1)
+    replace_exact(streams, "    :cond_13\n    move-object/from16 v17, v9",
+                  "    :cond_13\n    move-object/from16 v17, v10", 1)
+    replace_exact(streams, "    :cond_14\n    move-object/from16 v17, v2",
+                  "    :cond_14\n    move-object/from16 v17, v10", 1)
+    replace_exact(streams, "    :cond_15\n    const-string v5, \"240p\"",
+                  "    :cond_15\n    move-object v5, v10", 1)
+
+    # Deduplicate quality entries that point to the same stream URLs, preferring the "1080p" label
+    # (the site exposes one 1080p stream as 1080p Ultra, 2K and 4K with the same URL).
+    replace_exact(streams, "    :cond_19\n    const-string v2, \"subtitle\"",
+                  "    :cond_19\n"
+                  "    invoke-static {v14}, LQualityDedupe;->dedupe(Ljava/util/List;)Ljava/util/ArrayList;\n"
+                  "    move-result-object v14\n\n"
+                  "    const-string v2, \"subtitle\"", 1)
+    (DECODED / "smali_classes2/QualityDedupe.smali").write_text(""".class public final LQualityDedupe;
+.super Ljava/lang/Object;
+
+.method public static dedupe(Ljava/util/List;)Ljava/util/ArrayList;
+    .locals 7
+
+    new-instance v0, Ljava/util/LinkedHashMap;
+    invoke-direct {v0}, Ljava/util/LinkedHashMap;-><init>()V
+
+    invoke-interface {p0}, Ljava/util/List;->iterator()Ljava/util/Iterator;
+    move-result-object v1
+
+    :goto_0
+    invoke-interface {v1}, Ljava/util/Iterator;->hasNext()Z
+    move-result v2
+
+    if-eqz v2, :cond_2
+
+    invoke-interface {v1}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    move-result-object v2
+
+    check-cast v2, Lle8;
+
+    iget-object v3, v2, Lle8;->c:Ljava/util/List;
+
+    invoke-virtual {v3}, Ljava/lang/Object;->toString()Ljava/lang/String;
+    move-result-object v3
+
+    invoke-virtual {v0, v3}, Ljava/util/LinkedHashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v4
+
+    if-nez v4, :cond_0
+
+    invoke-virtual {v0, v3, v2}, Ljava/util/LinkedHashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    goto :goto_0
+
+    :cond_0
+    check-cast v4, Lle8;
+
+    iget-object v4, v4, Lle8;->b:Ljava/lang/String;
+    const-string v5, "1080p"
+    invoke-virtual {v4, v5}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+    move-result v4
+
+    if-eqz v4, :cond_1
+
+    goto :goto_0
+
+    :cond_1
+    iget-object v4, v2, Lle8;->b:Ljava/lang/String;
+    invoke-virtual {v4, v5}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+    move-result v4
+
+    if-nez v4, :goto_0
+
+    invoke-virtual {v0, v3, v2}, Ljava/util/LinkedHashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    goto :goto_0
+
+    :cond_2
+    invoke-virtual {v0}, Ljava/util/LinkedHashMap;->values()Ljava/util/Collection;
+    move-result-object v0
+
+    new-instance v1, Ljava/util/ArrayList;
+    invoke-direct {v1, v0}, Ljava/util/ArrayList;-><init>(Ljava/util/Collection;)V
+
+    return-object v1
+.end method
+""")
+
+
 def patch():
     manifest = DECODED / "AndroidManifest.xml"
     content = manifest.read_text()
@@ -1170,6 +1293,7 @@ def patch():
 
     patch_icons_and_branding()
     patch_fork_ui()
+    patch_quality_unlock()
 
     # Both AdConfig constructors must force isEnabled=false, including config from the server.
     ad_config = DECODED / "smali_classes2/a9.smali"
